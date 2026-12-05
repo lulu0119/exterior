@@ -167,9 +167,9 @@ const endpoint = await serveMcp(relayUrl, accessToken, app);
 void endpoint.closed.then(() => sandbox.close());
 ```
 
-The example uses Vite's `?worker` import. The browser sandbox keeps app tools in the page and gives each execution a fresh Pi VM in a module worker. The published worker includes a reference to the packaged WASM asset. A different browser bundler needs to emit that worker and asset. Pass `sandbox.run` as the MCP callback. Use `sandbox.execute(code, options)` for running source directly from the app. A Node app can construct Pi's `CodemodeSandbox` with the app tools and `request.globals`, then execute `request.code` with the request's signal and timeout.
+The example uses Vite's `?worker` import. The browser sandbox keeps app tools in the page and gives each execution a fresh Pi VM in a module worker. The published worker includes a reference to the packaged WASM asset. A different browser bundler needs to emit that worker and asset. Pass `sandbox.run` as the MCP callback. Use `sandbox.execute(code, options)` for running source directly from the app. By default the browser sandbox provides host-backed `setTimeout` and `clearTimeout` (`timers: false` disables them) and accepts `setup` scripts evaluated before submitted code. A Node app can construct Pi's `CodemodeSandbox` with `createSandboxTimers`, `composeSandboxCode`, the app tools, and `request.globals`.
 
-The agent receives Pi's generated declarations in the `execute` description. Inside JavaScript, use `tools.report_scores({})` and `ALL_TOOLS` to list the available operations. Use top-level `await` and `return`, `text(value)`, or `image(value)` for output. If the app needs explicit state across calls, it can pass a JSON store and apply the `storeWrites` from successful runs. Scope state and operations to the authorized app context. Closing the sandbox stops active scripts and aborts their pending tool calls. An app effect already dispatched remains in effect.
+The agent receives Pi's generated declarations in the `execute` description. Inside JavaScript, use `tools.report_scores({})` and `ALL_TOOLS` to list the available operations. Use top-level `await` and `return`, `text(value)`, or `image(value)` for output. For state across calls, wrap execution with `createCodeModeSession`: it enforces single-flight runs, passes the current JSON store, guards cancellation races, commits `storeWrites` on un-aborted success, and exposes `cancel()` and `reset()`. Scope state and operations to the authorized app context. Closing the sandbox stops active scripts and aborts their pending tool calls. An app effect already dispatched remains in effect.
 
 ### Saved scripts
 
@@ -202,7 +202,7 @@ return scores.filter(score => score >= input.minimum);`,
 });
 ```
 
-Pass `scripts` to `registerCodeMode` alongside `tools` and `run`. The request's `code` is the JavaScript to execute, including the saved-script helpers. `globals` carries the catalog bindings. To add SDK setup, prepend it to `request.code` and pass the updated request to `sandbox.run()`. To record the original submission, use `request.source ?? request.code`.
+Pass `scripts` to `registerCodeMode` alongside `tools` and `run`. The request's `code` is the JavaScript to execute, including the saved-script helpers. `globals` carries the catalog bindings. Pass SDK setup scripts via `setup` on `createBrowserCodeModeSandbox` or `sandbox.run()`, and use `request.source ?? request.code` to record the original submission.
 
 The harness calls the MCP `execute` tool with JavaScript. Inside that JavaScript it can use:
 
