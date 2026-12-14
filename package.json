@@ -7,7 +7,9 @@
     "node": ">=22"
   },
   "pnpm": {
-    "onlyBuiltDependencies": ["better-sqlite3", "esbuild"],
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ],
     "patchedDependencies": {
       "@hafbit/react-acp@0.1.9": "patches/@hafbit__react-acp@0.1.9.patch"
     }
@@ -19,6 +21,6 @@
     "relay": "pnpm --filter @exterior/relay... build && pnpm --filter @exterior/relay start"
   },
   "devDependencies": {
-    "pkg-pr-new": "^0.0.91"
+    "pkg-pr-new": "^0.0.95"
   }
 }
