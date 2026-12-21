@@ -26,12 +26,12 @@
   "devDependencies": {
     "@exterior/contract": "workspace:*",
     "@exterioragentprotocol/sdk": "workspace:*",
-    "@types/node": "^24.19.4",
+    "@types/node": "^24.19.5",
     "@types/ws": "^8.18.2",
     "cac": "^7.1.1",
-    "tsdown": "^0.23.9",
+    "tsdown": "^0.23.10",
     "typescript": "^5.9.3",
     "vitest": "^5.1.2",
-    "ws": "^8.23.1"
+    "ws": "^8.23.2"
   }
 }
