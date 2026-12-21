@@ -12,7 +12,7 @@ export default defineConfig({
     outDir: "../../dist/public",
     emptyOutDir: true,
     manifest: true,
-    rollupOptions: {
+    rolldownOptions: {
       input: {
         dashboard: fileURLToPath(new URL("./src/web/index.html", import.meta.url)),
         account: fileURLToPath(new URL("./src/web/account-main.tsx", import.meta.url)),
