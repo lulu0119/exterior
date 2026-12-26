@@ -1,11 +1,5 @@
 name: Release
 
-# A tag `v<version>` builds the desktop app and the `exterior` executable on one native runner per
-# target (ADR 0017) and attaches them to a draft release, which a person publishes. The file names
-# carry no version, so `releases/latest/download/<name>` always serves the newest published one;
-# the relay's setup guide links to them. A pull request that touches the build runs the same jobs
-# and keeps the files as workflow artifacts instead.
-
 on:
   push:
     tags:
@@ -13,14 +7,15 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
+      - Cargo.toml
+      - Cargo.lock
+      - crates/**
       - apps/desktop/**
-      - packages/gateway/scripts/**
 
 permissions:
   contents: write
 
 concurrency:
-  # A push supersedes the previous run on the same branch. A tag build never cancels.
   group: release-${{ github.ref }}
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
@@ -42,7 +37,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cat > notes.md <<'EOF'
-          The desktop app signs a computer in to an Exterior relay, keeps it online, and starts at login. `exterior` alone is the same daemon for a terminal or a server.
+          The desktop app signs a computer in to an Exterior relay, keeps it online, and starts at login. `exterior` alone is the same Rust daemon for a terminal or a server.
 
           | | Desktop app | `exterior` alone |
           | --- | --- | --- |
@@ -58,7 +53,6 @@ jobs:
 
   build:
     needs: draft
-    # Runs on a pull request too, where `draft` is skipped.
     if: ${{ !failure() && !cancelled() }}
     strategy:
       fail-fast: false
@@ -78,51 +72,52 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
-      # The Node that builds the executable is the Node embedded in it.
       - uses: actions/setup-node@v4
         with:
-          node-version: 26
+          node-version: 22
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: apps/desktop/src-tauri
       - name: Install the Linux libraries Tauri links
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf file
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter exterior... build
+      - run: pnpm --filter @exterior/ui build
+      - run: cargo build --release -p exterior-cli
       - run: pnpm --filter @exterior/desktop bundle
+      - name: Smoke test CLI executable
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            ./target/release/exterior.exe --version
+          else
+            ./target/release/exterior --version
+          fi
       - name: Name the files for every release alike
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          bundle=apps/desktop/src-tauri/target/release/bundle
+          bundle=target/release/bundle
           mkdir release
           case "$TARGET" in
             macos-*)
               cp "$bundle"/dmg/*.dmg "release/Exterior-$TARGET.dmg"
-              cp packages/gateway/dist/exterior "release/exterior-$TARGET"
+              cp target/release/exterior "release/exterior-$TARGET"
               ;;
             windows-*)
               cp "$bundle"/nsis/*-setup.exe "release/Exterior-$TARGET-setup.exe"
-              cp packages/gateway/dist/exterior.exe "release/exterior-$TARGET.exe"
+              cp target/release/exterior.exe "release/exterior-$TARGET.exe"
               ;;
             linux-*)
               cp "$bundle"/appimage/*.AppImage "release/Exterior-$TARGET.AppImage"
               cp "$bundle"/deb/*.deb "release/Exterior-$TARGET.deb"
-              cp packages/gateway/dist/exterior "release/exterior-$TARGET"
+              cp target/release/exterior "release/exterior-$TARGET"
               ;;
           esac
           ls -l release
-      # Tauri re-signs the bundle with hardened runtime; without the JIT
-      # entitlements the Node sidecar dies at startup, so start it once here.
-      - name: Start the bundled sidecar
-        if: runner.os == 'macOS'
-        run: apps/desktop/src-tauri/target/release/bundle/macos/Exterior.app/Contents/MacOS/exterior --version
       - name: Attach to the draft release
         if: github.ref_type == 'tag'
         shell: bash
