@@ -113,7 +113,13 @@ async function connectUntilStopped(input: {
       accessToken,
       deviceKey: input.deviceKey,
       host: input.host,
-      inform: input.inform,
+      onEvent: (event) => {
+        if (event.type === "connected") input.inform("Connected to relay.");
+        else if (event.type === "heartbeat_timeout") input.inform("The relay stopped answering.");
+        else if (event.type === "handshake_failed") input.inform(`Relay handshake failed (HTTP ${event.statusCode ?? "unknown"}).`);
+        else if (event.type === "error") input.inform(`Relay connection error: ${event.error.message}`);
+        else if (event.type === "disconnected") input.inform(`Relay disconnected (${event.code}${event.reason ? `: ${event.reason}` : ""}).`);
+      },
       onConnected: () => input.onStatus?.("connected"),
       heartbeatMs: input.heartbeatMs,
       signal: input.signal,

@@ -1,21 +1,29 @@
 import type { WebSocket } from "ws";
 
-/**
- * Pings `socket` every `everyMs` and terminates it when the previous ping is still unanswered, after telling `onSilent`.
- * A socket whose far end vanished without closing stays open until then. Returns a function that stops pinging.
- */
 export function heartbeat(socket: WebSocket, everyMs: number, onSilent?: () => void): () => void {
   let answered = true;
-  socket.on("pong", () => (answered = true));
+  const onPong = () => {
+    answered = true;
+  };
+  socket.on("pong", onPong);
+  const stop = () => {
+    clearInterval(timer);
+    socket.off("pong", onPong);
+  };
   const timer = setInterval(() => {
+    if (socket.readyState !== 1) {
+      if (socket.readyState >= 2) stop();
+      return;
+    }
     if (!answered) {
       onSilent?.();
+      stop();
       socket.terminate();
       return;
     }
     answered = false;
     socket.ping();
   }, everyMs);
-  socket.once("close", () => clearInterval(timer));
-  return () => clearInterval(timer);
+  socket.once("close", stop);
+  return stop;
 }

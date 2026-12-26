@@ -4,13 +4,15 @@ import { once } from "node:events";
 import { test } from "vitest";
 import { beginDeviceAuthorization, pollDeviceAuthorization } from "../device/authorization.js";
 import { generateDeviceKey } from "../dpop.js";
-import { revokeRefreshToken } from "../oauth.js";
+import { discover, refreshAccessToken, revokeRefreshToken } from "../oauth.js";
 import {
   beginBrowserSignIn,
+  browserStorageKeys,
   clearBrowserSignIn,
   finishBrowserSignIn,
   listDevices,
   openConnection,
+  relayError,
   type BrowserStore,
 } from "./oauth.js";
 
@@ -19,6 +21,7 @@ test("a known client uses a fixed callback and keeps the page to open after sign
   const store = memoryStore();
   const redirectUri = `${relay.origin}/oauth/callback?app=studio`;
   const config = { relayUrl: relay.origin, clientId: "example-client", redirectUri, store };
+  const keys = browserStorageKeys(config);
   try {
     const url = new URL(await beginBrowserSignIn({ ...config, returnTo: "/studio/project/42?view=agent#latest" }));
     assert.equal(url.origin + url.pathname, `${relay.origin}/api/auth/oauth2/authorize`);
@@ -35,11 +38,25 @@ test("a known client uses a fixed callback and keeps the page to open after sign
     const tokens = await finishBrowserSignIn({ ...config, callbackUrl: callback.href });
     assert.equal(tokens.accessToken, "access-1");
     assert.equal(tokens.returnTo, `${relay.origin}/studio/project/42?view=agent#latest`);
-    assert.equal(store.getItem("exterior.accessToken"), "access-1");
+    assert.equal(store.getItem(keys.accessToken), "access-1");
     await assert.rejects(finishBrowserSignIn({ ...config, callbackUrl: callback.href }), /Start sign-in again in this tab/);
   } finally {
     relay.close();
   }
+});
+
+test("browser storage keys are isolated per relayUrl and clientId", () => {
+  const store = memoryStore();
+  const scopeA = { relayUrl: "https://relay-a.example", clientId: "client-a" };
+  const scopeB = { relayUrl: "https://relay-b.example", clientId: "client-a" };
+  const keysA = browserStorageKeys(scopeA);
+  const keysB = browserStorageKeys(scopeB);
+  assert.notEqual(keysA.accessToken, keysB.accessToken);
+  store.setItem(keysA.accessToken, "token-a");
+  store.setItem(keysB.accessToken, "token-b");
+  clearBrowserSignIn(store, scopeA);
+  assert.equal(store.getItem(keysA.accessToken), null);
+  assert.equal(store.getItem(keysB.accessToken), "token-b");
 });
 
 test("device sign-in waits until the code is approved, proving the device key on every poll", async () => {
@@ -56,11 +73,35 @@ test("device sign-in waits until the code is approved, proving the device key on
   }
 });
 
-test("listing devices and opening a connection use the access token", async () => {
+test("refreshAccessToken retries once on DPoP use_dpop_nonce error", async () => {
+  const relay = await fakeRelay({ requireRefreshNonce: true });
+  try {
+    const tokens = await refreshAccessToken({
+      relayUrl: relay.origin,
+      clientId: "device-client",
+      refreshToken: "refresh-1",
+      deviceKey: await generateDeviceKey(),
+    });
+    assert.equal(tokens.accessToken, "access-1");
+    assert.equal(relay.tokenPosts, 2);
+  } finally {
+    relay.close();
+  }
+});
+
+test("discover preserves error causes when unreachable", async () => {
+  await assert.rejects(
+    discover("http://127.0.0.1:1"),
+    (error: unknown) => error instanceof Error && error.cause !== undefined,
+  );
+});
+
+test("listing devices tolerates unknown platforms and opening a connection uses the access token", async () => {
   const relay = await fakeRelay();
   try {
     assert.deepEqual(await listDevices(relay.origin, "access-1"), [
       { id: "device-studio-1", hostname: "studio", workingDirectory: "/home/ada/work", agents: [{ name: "work", agentType: "opencode" }], platform: "linux" },
+      { id: "device-bsd-1", hostname: "bsd-box", workingDirectory: "/usr/home/ada", agents: [], platform: "freebsd" },
     ]);
     const opened = await openConnection(relay.origin, "access-1", { deviceId: "device-studio-1", agentName: "work" });
     assert.match(opened.url, /ticket=once/);
@@ -72,6 +113,13 @@ test("listing devices and opening a connection use the access token", async () =
   } finally {
     relay.close();
   }
+});
+
+test("relayError maps non-JSON 403 to insufficient_scope and unknown JSON codes to server_error", () => {
+  assert.equal(relayError(403, undefined, "Forbidden").code, "insufficient_scope");
+  assert.equal(relayError(401, undefined, "Unauthorized").code, "unauthorized");
+  assert.equal(relayError(403, { code: "future_error", message: "Nope" }, "Forbidden").code, "server_error");
+  assert.equal(relayError(500, undefined, "Error").code, "server_error");
 });
 
 test("revoking a refresh token names it as one", async () => {
@@ -117,17 +165,6 @@ test("a web app signs in with its metadata document's address", async () => {
   }
 });
 
-test("signing out clears the stored browser tokens", () => {
-  const store = memoryStore();
-  store.setItem("exterior.accessToken", "access-1");
-  store.setItem("exterior.refreshToken", "refresh-1");
-  store.setItem("exterior.expiresAt", String(Date.now() + 3_600_000));
-  clearBrowserSignIn(store);
-  assert.equal(store.getItem("exterior.accessToken"), null);
-  assert.equal(store.getItem("exterior.refreshToken"), null);
-  assert.equal(store.getItem("exterior.expiresAt"), null);
-});
-
 test("two racing callback exchanges share one code redemption", async () => {
   const relay = await fakeRelay();
   const store = memoryStore();
@@ -156,13 +193,16 @@ test("two racing callback exchanges share one code redemption", async () => {
 });
 
 test("a sign-in continuation cannot take the browser to another site", async () => {
-  await assert.rejects(beginBrowserSignIn({
-    relayUrl: "http://localhost:8787",
-    clientId: "example-client",
-    redirectUri: "http://localhost:5173/studio/",
-    returnTo: "//other.example.test/",
-    store: memoryStore(),
-  }), /must be on the same site/);
+  await assert.rejects(
+    beginBrowserSignIn({
+      relayUrl: "http://localhost:8787",
+      clientId: "example-client",
+      redirectUri: "http://localhost:5173/studio/",
+      returnTo: "//other.example.test/",
+      store: memoryStore(),
+    }),
+    /must be on the same site/,
+  );
 });
 
 function memoryStore(): BrowserStore {
@@ -174,17 +214,17 @@ function memoryStore(): BrowserStore {
   };
 }
 
-async function fakeRelay(): Promise<{
+async function fakeRelay(options: { requireRefreshNonce?: boolean } = {}): Promise<{
   origin: string;
   tokenPosts: number;
   revoked: { token: string | null; hint: string | null; clientId: string | null }[];
-  /** The DPoP proof of each device code poll. */
   deviceProofs: string[];
   close: () => void;
 }> {
   const deviceProofs: string[] = [];
   let devicePolls = 0;
   let tokenPosts = 0;
+  let refreshNonceIssued = false;
   const revoked: { token: string | null; hint: string | null; clientId: string | null }[] = [];
   const server: Server = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
@@ -193,7 +233,9 @@ async function fakeRelay(): Promise<{
     request.on("end", () => {
       const raw = Buffer.concat(chunks).toString();
       const proof = request.headers.dpop;
-      if (typeof proof === "string" && new URLSearchParams(raw).get("grant_type") === "urn:ietf:params:oauth:grant-type:device_code") deviceProofs.push(proof);
+      if (typeof proof === "string" && new URLSearchParams(raw).get("grant_type") === "urn:ietf:params:oauth:grant-type:device_code") {
+        deviceProofs.push(proof);
+      }
       respond(url, new URLSearchParams(raw), raw, response);
     });
   });
@@ -230,6 +272,12 @@ async function fakeRelay(): Promise<{
     }
     if (url.pathname === "/api/auth/oauth2/token") {
       tokenPosts += 1;
+      if (options.requireRefreshNonce && params.get("grant_type") === "refresh_token" && !refreshNonceIssued) {
+        refreshNonceIssued = true;
+        response.writeHead(400, { "content-type": "application/json", "dpop-nonce": "nonce-1" });
+        response.end(JSON.stringify({ error: "use_dpop_nonce" }));
+        return;
+      }
       if (params.get("grant_type") === "urn:ietf:params:oauth:grant-type:device_code") {
         devicePolls += 1;
         if (devicePolls === 1) return json(response, { error: "authorization_pending", error_description: "wait" }, 400);
@@ -243,7 +291,12 @@ async function fakeRelay(): Promise<{
       return;
     }
     if (url.pathname === "/eap/v1/devices") {
-      return json(response, { devices: [{ id: "device-studio-1", hostname: "studio", workingDirectory: "/home/ada/work", agents: [{ name: "work", agentType: "opencode" }], platform: "linux" }] });
+      return json(response, {
+        devices: [
+          { id: "device-studio-1", hostname: "studio", workingDirectory: "/home/ada/work", agents: [{ name: "work", agentType: "opencode" }], platform: "linux" },
+          { id: "device-bsd-1", hostname: "bsd-box", workingDirectory: "/usr/home/ada", agents: [], platform: "freebsd" },
+        ],
+      });
     }
     if (url.pathname === "/eap/v1/connections") {
       if (JSON.parse(raw).agentName !== "work") return json(response, { code: "target_not_found", message: "That device is not online." }, 404);

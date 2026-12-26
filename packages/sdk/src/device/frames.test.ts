@@ -16,11 +16,15 @@ test("agent stdout becomes one frame per line, including a split chunk", () => {
   assert.deepEqual(second, { pending: "", frames: ['{"id":2}'], overflow: false });
 });
 
-test("an unfinished line past the cap is dropped", () => {
+test("an unfinished line past the UTF-8 byte cap is dropped even when UTF-16 length is below cap", () => {
   const consumed = consumeAgentChunk("", `{"id":1}\n${"x".repeat(frameBytes + 1)}`);
   assert.equal(consumed.overflow, true);
   assert.deepEqual(consumed.frames, ['{"id":1}']);
   assert.equal(consumed.pending, "");
+
+  const multiByte = consumeAgentChunk("", "é".repeat(frameBytes / 2 + 1));
+  assert.equal(multiByte.overflow, true);
+  assert.equal(multiByte.pending, "");
 });
 
 test("a line at the cap can end with a split CRLF", () => {

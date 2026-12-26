@@ -3,7 +3,13 @@ import { test } from "vitest";
 import type { AttachCloseReason, DeviceMessage, RelayMessage } from "../index.js";
 import { createRegistry, type AgentSocket, type AttachSocket, type Registry } from "./registry.js";
 
-const hello: DeviceMessage = { type: "hello", platform: "linux", hostname: "studio", workingDirectory: "/home/ada/work", agents: [{ name: "work", agentType: "opencode" }] };
+const hello: DeviceMessage = {
+  type: "hello",
+  platform: "linux",
+  hostname: "studio",
+  workingDirectory: "/home/ada/work",
+  agents: [{ name: "work", agentType: "opencode" }],
+};
 const studio = { userId: "ada", deviceId: "device-studio-1" };
 
 test("a device is online only for the account that connected it, under the device id of its token", () => {
@@ -48,30 +54,38 @@ test("a newer device socket takes the place of the old one, and leaves running c
   const old = registry.connectDevice({ ...studio, close: (reason) => closed.push(reason), send: () => undefined });
   old.receive(hello);
   const sent: RelayMessage[] = [];
-  const fresh = registry.connectDevice({ ...studio, close: () => assert.fail("the newer socket was closed"), send: (message) => sent.push(message) });
+  const fresh = registry.connectDevice({
+    ...studio,
+    close: () => assert.fail("the newer socket was closed"),
+    send: (message) => sent.push(message),
+  });
   fresh.receive({ ...hello, hostname: "studio-renamed" });
   assert.deepEqual(closed, ["replaced"]);
-  // The old socket saying hello again, or closing, leaves the newer one alone.
   old.receive(hello);
   old.close();
-  assert.deepEqual(registry.listDevices("ada").map((device) => device.hostname), ["studio-renamed"]);
+  assert.deepEqual(
+    registry.listDevices("ada").map((device) => device.hostname),
+    ["studio-renamed"],
+  );
   void registry.openConnection({ ...studio, clientId: "notes", agentName: "work" });
   assert.equal(sent[0]?.type, "open");
   assert.equal(agent.closed, false);
   assert.deepEqual(client.reasons, []);
 });
 
-test("opening answers once the device dials the agent socket, and the ticket joins the two sockets", async () => {
+test("opening answers once the device dials the agent socket, and openingDeviceId exposes expected device before proof verification", async () => {
   const setup = online();
   const { registry, sent } = setup;
+  assert.equal(registry.openingDeviceId("nonexistent"), null);
   const pending = registry.openConnection({ ...studio, clientId: "notes", agentName: "work" });
   const { connectionId } = setup;
   assert.deepEqual(sent, [{ type: "open", connectionId, agentName: "work" }]);
+  assert.equal(registry.openingDeviceId(connectionId), "device-studio-1");
   const agent = fakeAgent();
-  // Only the device the connection was opened on can answer it.
   assert.equal(registry.acceptAgent({ connectionId, deviceId: "device-other-1" }, fakeAgent()), undefined);
   const agentLink = registry.acceptAgent({ connectionId, deviceId: "device-studio-1" }, agent);
   assert.ok(agentLink);
+  assert.equal(registry.openingDeviceId(connectionId), null);
   assert.equal(agent.paused, true);
   const result = await pending;
   if (!result.ok) throw new Error("expected a ticket");
@@ -91,6 +105,46 @@ test("opening answers once the device dials the agent socket, and the ticket joi
   assert.equal(missing.ok ? undefined : missing.code, "target_not_found");
 });
 
+test("openConnection supports AbortSignal without leaking pending connections", async () => {
+  const setup = online();
+  const { registry } = setup;
+  await assert.rejects(
+    registry.openConnection({ ...studio, clientId: "notes", agentName: "work", signal: AbortSignal.abort() }),
+    { name: "AbortError" },
+  );
+  assert.equal(setup.sent.length, 0);
+
+  const controller = new AbortController();
+  const pending = registry.openConnection({ ...studio, clientId: "notes", agentName: "work", signal: controller.signal });
+  const { connectionId } = setup;
+  assert.equal(registry.openingDeviceId(connectionId), "device-studio-1");
+  controller.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.equal(registry.openingDeviceId(connectionId), null);
+  assert.equal(registry.acceptAgent({ connectionId, deviceId: "device-studio-1" }, fakeAgent()), undefined);
+  assert.deepEqual(registry.listConnections("ada"), []);
+});
+
+test("synchronous device.send throws fail openConnection immediately instead of waiting for timeout", async () => {
+  const registry = createRegistry({ openTimeoutMs: 60_000 });
+  const device = registry.connectDevice({
+    ...studio,
+    close: () => undefined,
+    send() {
+      throw new Error("broken pipe");
+    },
+  });
+  device.receive(hello);
+  const result = await registry.openConnection({ ...studio, clientId: "notes", agentName: "work" });
+  assert.deepEqual(result, {
+    ok: false,
+    status: 502,
+    code: "agent_start_failed",
+    message: "The device did not start the agent.",
+  });
+  assert.deepEqual(registry.listConnections("ada"), []);
+});
+
 test("a device that cannot start the agent says why, and one that does not answer times out", async () => {
   const failing = online();
   const pending = failing.registry.openConnection({ ...studio, clientId: "notes", agentName: "work" });
@@ -101,7 +155,6 @@ test("a device that cannot start the agent says why, and one that does not answe
   const silent = online({ openTimeoutMs: 5 });
   const timedOut = await silent.registry.openConnection({ ...studio, clientId: "notes", agentName: "work" });
   assert.equal(timedOut.ok ? undefined : timedOut.code, "device_timeout");
-  // The agent started after the relay gave up: its dial is refused, and the device stops it.
   assert.equal(silent.registry.acceptAgent({ connectionId: silent.connectionId, deviceId: "device-studio-1" }, fakeAgent()), undefined);
 });
 
@@ -160,8 +213,8 @@ test("removing a device closes its device socket and its connections", async () 
   assert.deepEqual(registry.listDevices("ada"), []);
 });
 
-test("revoking a client ends its connections with revoked, and only its own", async () => {
-  const { registry, client, agent } = await attached();
+test("revoking a client ends its connections with revoked", async () => {
+  const { registry, agent, client } = await attached();
   registry.revokeClient({ userId: "ada", clientId: "other" });
   registry.revokeClient({ userId: "bea", clientId: "notes" });
   assert.deepEqual(client.reasons, []);
@@ -172,11 +225,12 @@ test("revoking a client ends its connections with revoked, and only its own", as
 
 test("live connections are listed per account", async () => {
   const { registry } = await attached();
-  assert.deepEqual(registry.listConnections("ada"), [{ deviceId: "device-studio-1", agentName: "work", agentType: "opencode", clientId: "notes" }]);
+  assert.deepEqual(registry.listConnections("ada"), [
+    { deviceId: "device-studio-1", agentName: "work", agentType: "opencode", clientId: "notes" },
+  ]);
   assert.deepEqual(registry.listConnections("bea"), []);
 });
 
-/** A registry with one online device. `connectionId` is the id of the first `open` it is sent, once one is. */
 function online(options?: Parameters<typeof createRegistry>[0]): {
   registry: Registry;
   device: ReturnType<Registry["connectDevice"]>;
@@ -199,7 +253,6 @@ function online(options?: Parameters<typeof createRegistry>[0]): {
   };
 }
 
-/** A registry with one connection whose agent and client sockets are both attached. */
 async function attached() {
   const setup = online();
   const { registry, device } = setup;
