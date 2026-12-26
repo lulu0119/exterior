@@ -1,76 +1,93 @@
 import WebSocket from "ws";
 import { dpopProof, type DeviceKey } from "../dpop.js";
 import { heartbeat } from "../heartbeat.js";
-import { closeReason, deviceCloseCodes, deviceSocketPath, parseJson, parseRelayMessage, relayWebSocketUrl, type DeviceCloseReason } from "../index.js";
+import {
+  closeReason,
+  defaultHeartbeatMs,
+  deviceCloseCodes,
+  deviceSocketPath,
+  parseJson,
+  parseRelayMessage,
+  relayWebSocketUrl,
+  type DeviceCloseReason,
+} from "../index.js";
 import type { DeviceHost } from "./host.js";
 
-export const defaultHeartbeatMs = 30_000;
-
-/** Dials a relay socket, giving up on an upgrade that has not answered in ten seconds. */
 export function dialRelay(url: string, headers: Record<string, string>): WebSocket {
   return new WebSocket(url, { headers, handshakeTimeout: 10_000 });
 }
 
 type Refusal = "unauthorized" | "forbidden" | "unsupported_version";
-const refusals = new Map<number, Refusal>([[401, "unauthorized"], [403, "forbidden"], [404, "unsupported_version"]]);
+const refusals = new Map<number, Refusal>([
+  [401, "unauthorized"],
+  [403, "forbidden"],
+  [404, "unsupported_version"],
+]);
 
-/**
- * How a device socket ended. `failed`: it never opened. `disconnected`: it closed after opening.
- * `replaced`, `revoked`: the relay closed it with that code. `unauthorized`, `forbidden`: the upgrade was
- * refused with 401 or 403. `unsupported_version`: the relay has no device socket at this version's path (404).
- */
 export type DeviceSocketEnd = "failed" | "disconnected" | DeviceCloseReason | Refusal;
 
-/**
- * Opens one device socket and attaches the host to it until it closes. The host's agents keep running across
- * reconnects, which are the caller's: each call is one socket.
- */
+export type DeviceSocketEvent =
+  | { type: "connected" }
+  | { type: "heartbeat_timeout" }
+  | { type: "handshake_failed"; statusCode: number | undefined }
+  | { type: "error"; error: Error }
+  | { type: "disconnected"; code: number; reason: string }
+  | { type: "protocol_error"; code: 1003 | 1008; reason: string };
+
 export async function connectDevice(input: {
   relayUrl: string;
   accessToken: string;
-  /** The key the access token is bound to. Each upgrade carries a proof of it. */
   deviceKey: DeviceKey;
   host: Pick<DeviceHost, "attach" | "detach" | "receive">;
-  inform: (line: string) => void;
+  onEvent?: (event: DeviceSocketEvent) => void;
   onConnected?: () => void;
-  /** How often the device pings the relay. A ping still unanswered at the next one ends the socket. */
   heartbeatMs?: number;
   signal?: AbortSignal;
 }): Promise<DeviceSocketEnd> {
   const url = relayWebSocketUrl(input.relayUrl, deviceSocketPath);
-  const socket = dialRelay(url, { authorization: `DPoP ${input.accessToken}`, dpop: await dpopProof(input.deviceKey, "GET", url, input.accessToken) });
+  const proof = await dpopProof(input.deviceKey, "GET", url, input.accessToken);
+  if (input.signal?.aborted) return "failed";
+  const socket = dialRelay(url, { authorization: `DPoP ${input.accessToken}`, dpop: proof });
   let refused: Refusal | undefined;
   let connected = false;
   const stop = () => socket.terminate();
   return new Promise((resolve) => {
     socket.on("open", () => {
       connected = true;
-      // A relay that vanished without closing the socket leaves it open here. Unanswered pings notice.
-      heartbeat(socket, input.heartbeatMs ?? defaultHeartbeatMs, () => input.inform("The relay stopped answering."));
-      input.inform("Connected to relay.");
+      heartbeat(socket, input.heartbeatMs ?? defaultHeartbeatMs, () => input.onEvent?.({ type: "heartbeat_timeout" }));
+      input.onEvent?.({ type: "connected" });
       input.onConnected?.();
       input.host.attach((message) => {
         if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
       });
     });
     socket.on("message", (data, isBinary) => {
-      if (isBinary) return;
+      if (isBinary) {
+        input.onEvent?.({ type: "protocol_error", code: 1003, reason: "binary" });
+        socket.close(1003, "binary");
+        return;
+      }
       const read = parseRelayMessage(parseJson(data.toString()));
-      if (read.ok) input.host.receive(read.message);
+      if (read.ok) {
+        input.host.receive(read.message);
+      } else if (read.reason === "invalid") {
+        input.onEvent?.({ type: "protocol_error", code: 1008, reason: "invalid_message" });
+        socket.close(1008, "invalid_message");
+      }
     });
     socket.on("unexpected-response", (_request, response) => {
       refused = refusals.get(response.statusCode ?? 0);
-      input.inform(`Relay handshake failed (HTTP ${response.statusCode}).`);
+      input.onEvent?.({ type: "handshake_failed", statusCode: response.statusCode });
       response.resume();
       socket.terminate();
     });
-    socket.on("error", () => {
-      if (!refused && !input.signal?.aborted) input.inform("Relay connection failed.");
+    socket.on("error", (error) => {
+      if (!refused && !input.signal?.aborted) input.onEvent?.({ type: "error", error });
     });
-    socket.on("close", (code) => {
+    socket.on("close", (code, rawReason) => {
       if (connected) input.host.detach();
       input.signal?.removeEventListener("abort", stop);
-      if (!input.signal?.aborted && !refused) input.inform(`Relay disconnected (code ${code}).`);
+      if (!input.signal?.aborted && !refused) input.onEvent?.({ type: "disconnected", code, reason: rawReason.toString("utf8") });
       const reason = closeReason(deviceCloseCodes, code);
       if (refused) resolve(refused);
       else if (reason) resolve(reason);

@@ -1,4 +1,4 @@
-import { createDeviceHost, type AgentSlot, type DeviceKey, type DevicePlatform, type StartedAgent } from "@exterioragentprotocol/sdk/device";
+import { createDeviceHost, type AgentSlot, type DeviceKey, type KnownDevicePlatform, type StartedAgent } from "@exterioragentprotocol/sdk/device";
 import type { AgentLaunch } from "./acp-registry.js";
 import type { StoredAgent } from "./config.js";
 import { startProcess } from "./launch.js";
@@ -8,7 +8,7 @@ export function createDaemonHost(input: {
   relayUrl: string;
   deviceKey: DeviceKey;
   hostname: string;
-  platform: DevicePlatform;
+  platform: KnownDevicePlatform;
   workingDirectory: string;
   agents: readonly StoredAgent[];
   resolveLaunch: (agent: StoredAgent) => AgentLaunch | undefined;
