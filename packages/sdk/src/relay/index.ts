@@ -12,4 +12,4 @@ export {
   type SeenDevice,
 } from "./registry.js";
 export { heartbeat } from "../heartbeat.js";
-export type { AgentSlot, Device, DeviceMessage, DevicePlatform, RelayMessage } from "../index.js";
+export type { AgentSlot, Device, DeviceMessage, DevicePlatform, KnownDevicePlatform, RelayMessage } from "../index.js";

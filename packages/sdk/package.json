@@ -4,7 +4,9 @@
   "description": "Exterior Agent Protocol for clients, devices, and relays: reach an ACP agent on a machine its user owns.",
   "type": "module",
   "files": [
-    "dist"
+    "dist",
+    "schema",
+    "conformance"
   ],
   "repository": {
     "type": "git",
@@ -23,6 +25,10 @@
       "types": "./dist/client/index.d.ts",
       "import": "./dist/client/index.js"
     },
+    "./client/mcp": {
+      "types": "./dist/client/mcp.d.ts",
+      "import": "./dist/client/mcp.js"
+    },
     "./client/react": {
       "types": "./dist/client/react.d.ts",
       "import": "./dist/client/react.js"
@@ -34,17 +40,18 @@
     "./relay": {
       "types": "./dist/relay/index.d.ts",
       "import": "./dist/relay/index.js"
-    }
+    },
+    "./schema/eap-v1.schema.json": "./schema/eap-v1.schema.json"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && printf '%s\n' '*.test.js' '*.test.js.map' '*.test.d.ts' '*.test.d.ts.map' '*.tsbuildinfo' > dist/.npmignore",
+    "build": "tsc -p tsconfig.build.json",
     "prepublishOnly": "pnpm run build",
     "test": "tsc -p tsconfig.json --noEmit && vitest run"
   },
   "dependencies": {
     "oauth4webapi": "^3.8.9",
-    "valibot": "^1.6.0",
-    "ws": "^8.23.2"
+    "ws": "^8.23.2",
+    "zod": "^4.6.7"
   },
   "peerDependencies": {
     "react": "^19"

@@ -1,19 +1,24 @@
-// @vitest-environment jsdom
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import { once } from "node:events";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { test } from "vitest";
+import { afterEach, test } from "vitest";
+import { browserStorageKeys } from "./oauth.js";
 import { useAccount } from "./react.js";
 
 const redirectUri = new URL("/studio/", window.location.origin).href;
 const pendingSignIn = JSON.stringify({ codeVerifier: "verifier-1", state: "state-1" });
 
+afterEach(() => {
+  window.sessionStorage.clear();
+});
+
 test("the app's entry URL redeems the code once and clears only OAuth parameters", async () => {
   const relay = await fakeTokenRelay();
   try {
     const config = { relayUrl: relay.origin, clientId: "example-client", redirectUri };
-    window.sessionStorage.setItem("exterior.signIn", pendingSignIn);
+    const keys = browserStorageKeys(config);
+    window.sessionStorage.setItem(keys.signIn, pendingSignIn);
     const callback = new URL(redirectUri);
     callback.searchParams.set("workspace", "agent");
     callback.searchParams.set("code", "code-1");
@@ -27,10 +32,9 @@ test("the app's entry URL redeems the code once and clears only OAuth parameters
     assert.equal(window.location.pathname, "/studio/");
     assert.equal(window.location.search, "?workspace=agent");
     assert.equal(relay.redemptions(), 1);
-    assert.equal(window.sessionStorage.getItem("exterior.accessToken"), "access-1");
+    assert.equal(window.sessionStorage.getItem(keys.accessToken), "access-1");
   } finally {
     relay.close();
-    window.sessionStorage.clear();
   }
 });
 
@@ -45,7 +49,6 @@ test("opening the entry URL normally does not attempt OAuth redemption", async (
     assert.equal(relay.redemptions(), 0);
   } finally {
     relay.close();
-    window.sessionStorage.clear();
   }
 });
 
@@ -57,8 +60,9 @@ test.each([
 ])("shows a sign-in error when $name", async ({ uri, startsHere, response, message }) => {
   const relay = await fakeTokenRelay();
   const config = { relayUrl: relay.origin, clientId: "example-client", redirectUri };
+  const keys = browserStorageKeys(config);
   try {
-    if (startsHere) window.sessionStorage.setItem("exterior.signIn", pendingSignIn);
+    if (startsHere) window.sessionStorage.setItem(keys.signIn, pendingSignIn);
     const params = new URLSearchParams({ iss: `${relay.origin}/api/auth` });
     if (response !== "state-only") params.set("code", "code-1");
     if (response !== "code-only") params.set("state", "state-1");
@@ -69,71 +73,115 @@ test.each([
     assert.equal(relay.redemptions(), 0);
   } finally {
     relay.close();
-    window.sessionStorage.clear();
   }
 });
 
 test("an access token about to expire is refreshed once for callers that race", async () => {
   const relay = await fakeTokenRelay();
+  const config = { relayUrl: relay.origin, clientId: "example-client", redirectUri };
+  const keys = browserStorageKeys(config);
   try {
-    window.sessionStorage.setItem("exterior.accessToken", "access-1");
-    window.sessionStorage.setItem("exterior.refreshToken", "refresh-1");
-    window.sessionStorage.setItem("exterior.expiresAt", String(Date.now() + 3_600_000));
-    const { result } = renderHook(() => useAccount({ relayUrl: relay.origin, clientId: "example-client", redirectUri }));
+    window.sessionStorage.setItem(keys.accessToken, "access-1");
+    window.sessionStorage.setItem(keys.refreshToken, "refresh-1");
+    window.sessionStorage.setItem(keys.expiresAt, String(Date.now() + 3_600_000));
+    const { result } = renderHook(() => useAccount(config));
     await waitFor(() => assert.equal(result.current.account.phase, "signed-in"));
     assert.equal(await result.current.accessToken(), "access-1");
-    window.sessionStorage.setItem("exterior.expiresAt", String(Date.now() + 30_000));
+    window.sessionStorage.setItem(keys.expiresAt, String(Date.now() + 30_000));
     assert.deepEqual(await Promise.all([result.current.accessToken(), result.current.accessToken()]), ["access-2", "access-2"]);
     assert.equal(relay.refreshes(), 1);
   } finally {
     relay.close();
-    window.sessionStorage.clear();
   }
 });
 
 test("account operations obtain a live token and share a refresh before listing devices and opening an agent", async () => {
   const relay = await fakeTokenRelay();
+  const config = { relayUrl: relay.origin, clientId: "example-client", redirectUri };
+  const keys = browserStorageKeys(config);
   try {
-    window.sessionStorage.setItem("exterior.accessToken", "access-1");
-    window.sessionStorage.setItem("exterior.refreshToken", "refresh-1");
-    window.sessionStorage.setItem("exterior.expiresAt", String(Date.now() + 3_600_000));
-    const { result } = renderHook(() => useAccount({ relayUrl: relay.origin, clientId: "example-client", redirectUri }));
+    window.sessionStorage.setItem(keys.accessToken, "access-1");
+    window.sessionStorage.setItem(keys.refreshToken, "refresh-1");
+    window.sessionStorage.setItem(keys.expiresAt, String(Date.now() + 3_600_000));
+    const { result } = renderHook(() => useAccount(config));
     await waitFor(() => assert.equal(result.current.account.phase, "signed-in"));
-    window.sessionStorage.setItem("exterior.expiresAt", String(Date.now() + 30_000));
-    const [devices, connection] = await Promise.all([result.current.listDevices(), result.current.openConnection({ deviceId: "studio", agentName: "work" })]);
+    window.sessionStorage.setItem(keys.expiresAt, String(Date.now() + 30_000));
+    const [devices, connection] = await Promise.all([
+      result.current.listDevices(),
+      result.current.openConnection({ deviceId: "studio", agentName: "work" }),
+    ]);
     assert.deepEqual(devices, []);
     assert.equal(connection.url, "wss://relay.example/attach?ticket=one-use");
     assert.equal(relay.refreshes(), 1);
     assert.deepEqual(relay.requests().sort(), ["/eap/v1/connections Bearer access-2", "/eap/v1/devices Bearer access-2"]);
   } finally {
     relay.close();
-    window.sessionStorage.clear();
   }
 });
 
 test("a sign-in the relay no longer honors signs the account out when a token is asked for", async () => {
   const relay = await fakeTokenRelay({ refusesRefresh: true });
+  const config = { relayUrl: relay.origin, clientId: "example-client", redirectUri };
+  const keys = browserStorageKeys(config);
   try {
-    window.sessionStorage.setItem("exterior.accessToken", "access-1");
-    window.sessionStorage.setItem("exterior.refreshToken", "refresh-1");
-    window.sessionStorage.setItem("exterior.expiresAt", String(Date.now() + 3_600_000));
-    const { result } = renderHook(() => useAccount({ relayUrl: relay.origin, clientId: "example-client", redirectUri }));
+    window.sessionStorage.setItem(keys.accessToken, "access-1");
+    window.sessionStorage.setItem(keys.refreshToken, "refresh-1");
+    window.sessionStorage.setItem(keys.expiresAt, String(Date.now() + 3_600_000));
+    const { result } = renderHook(() => useAccount(config));
     await waitFor(() => assert.equal(result.current.account.phase, "signed-in"));
-    window.sessionStorage.setItem("exterior.expiresAt", String(Date.now()));
+    window.sessionStorage.setItem(keys.expiresAt, String(Date.now()));
     await act(() => assert.rejects(result.current.accessToken(), { message: "Sign in again." }));
     assert.equal(result.current.account.phase, "signed-out");
-    assert.equal(window.sessionStorage.getItem("exterior.refreshToken"), null);
+    assert.equal(window.sessionStorage.getItem(keys.refreshToken), null);
   } finally {
     relay.close();
-    window.sessionStorage.clear();
   }
 });
 
-// Discovery, code redemption, token rotation, and authenticated EAP requests.
-async function fakeTokenRelay(options: { refusesRefresh?: boolean } = {}) {
+test("signOut clears stored tokens and revokes refresh token best-effort", async () => {
+  const relay = await fakeTokenRelay();
+  const config = { relayUrl: relay.origin, clientId: "example-client", redirectUri };
+  const keys = browserStorageKeys(config);
+  try {
+    window.sessionStorage.setItem(keys.accessToken, "access-1");
+    window.sessionStorage.setItem(keys.refreshToken, "refresh-1");
+    window.sessionStorage.setItem(keys.expiresAt, String(Date.now() + 3_600_000));
+    const { result } = renderHook(() => useAccount(config));
+    await waitFor(() => assert.equal(result.current.account.phase, "signed-in"));
+    act(() => {
+      result.current.signOut();
+    });
+    assert.equal(result.current.account.phase, "signed-out");
+    assert.equal(window.sessionStorage.getItem(keys.refreshToken), null);
+    await waitFor(() => assert.deepEqual(relay.revoked(), ["refresh-1"]));
+  } finally {
+    relay.close();
+  }
+});
+
+test("listDevices and openConnection transition to signed-out when relay returns unauthorized", async () => {
+  const relay = await fakeTokenRelay({ unauthorizedApi: true });
+  const config = { relayUrl: relay.origin, clientId: "example-client", redirectUri };
+  const keys = browserStorageKeys(config);
+  try {
+    window.sessionStorage.setItem(keys.accessToken, "access-1");
+    window.sessionStorage.setItem(keys.refreshToken, "refresh-1");
+    window.sessionStorage.setItem(keys.expiresAt, String(Date.now() + 3_600_000));
+    const { result } = renderHook(() => useAccount(config));
+    await waitFor(() => assert.equal(result.current.account.phase, "signed-in"));
+    await act(() => assert.rejects(result.current.listDevices(), { name: "RelayError", code: "unauthorized" }));
+    assert.equal(result.current.account.phase, "signed-out");
+    assert.equal(window.sessionStorage.getItem(keys.accessToken), null);
+  } finally {
+    relay.close();
+  }
+});
+
+async function fakeTokenRelay(options: { refusesRefresh?: boolean; unauthorizedApi?: boolean } = {}) {
   let redemptions = 0;
   let refreshes = 0;
   const requests: string[] = [];
+  const revoked: string[] = [];
   const server: Server = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     const chunks: Buffer[] = [];
@@ -151,6 +199,7 @@ async function fakeTokenRelay(options: { refusesRefresh?: boolean } = {}) {
           issuer,
           authorization_endpoint: `${issuer}/oauth2/authorize`,
           token_endpoint: `${issuer}/oauth2/token`,
+          revocation_endpoint: `${issuer}/oauth2/revoke`,
           response_types_supported: ["code"],
           grant_types_supported: ["authorization_code", "refresh_token"],
           code_challenge_methods_supported: ["S256"],
@@ -167,9 +216,20 @@ async function fakeTokenRelay(options: { refusesRefresh?: boolean } = {}) {
         if (options.refusesRefresh) return json(response, { error: "invalid_grant" }, 400);
         return json(response, { access_token: "access-2", token_type: "bearer", expires_in: 3600, refresh_token: "refresh-2" });
       }
+      if (url.pathname === "/api/auth/oauth2/revoke") {
+        const token = new URLSearchParams(Buffer.concat(chunks).toString()).get("token");
+        if (token) revoked.push(token);
+        response.writeHead(200);
+        response.end();
+        return;
+      }
       if (url.pathname.startsWith("/eap/v1/")) {
         requests.push(`${url.pathname} ${request.headers.authorization}`);
-        return json(response, url.pathname.endsWith("/devices") ? { devices: [] } : { url: "wss://relay.example/attach?ticket=one-use" });
+        if (options.unauthorizedApi) return json(response, { code: "unauthorized", message: "Revoked." }, 401);
+        return json(
+          response,
+          url.pathname.endsWith("/devices") ? { devices: [] } : { url: "wss://relay.example/attach?ticket=one-use" },
+        );
       }
       response.writeHead(404);
       response.end();
@@ -179,7 +239,14 @@ async function fakeTokenRelay(options: { refusesRefresh?: boolean } = {}) {
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("The fake relay did not bind.");
-  return { origin: `http://127.0.0.1:${address.port}`, close: () => server.close(), redemptions: () => redemptions, refreshes: () => refreshes, requests: () => requests };
+  return {
+    origin: `http://127.0.0.1:${address.port}`,
+    close: () => server.close(),
+    redemptions: () => redemptions,
+    refreshes: () => refreshes,
+    requests: () => requests,
+    revoked: () => revoked,
+  };
 }
 
 function json(response: import("node:http").ServerResponse, body: unknown, status = 200): void {

@@ -1,15 +1,60 @@
-import { clientScope, connectionsPath, devicesPath, errorCodes, isDevice, parseJson, type Device, type ErrorCode } from "../index.js";
 import * as oauth from "oauth4webapi";
-import { discover, isRecord, oauthMessage, originOf, publicClient, refreshAccessToken, RefreshTokenRejectedError, requestOptions, toTokens, type Tokens } from "../oauth.js";
+import {
+  clientScope,
+  connectionsPath,
+  DeviceListResponseSchema,
+  devicesPath,
+  errorCodes,
+  isRecord,
+  OpenConnectionResponseSchema,
+  parseJson,
+  refreshWindowMs,
+  type Device,
+  type ErrorCode,
+} from "../index.js";
+import {
+  discover,
+  oauthMessage,
+  originOf,
+  publicClient,
+  refreshAccessToken,
+  RefreshTokenRejectedError,
+  requestOptions,
+  toTokens,
+  type Tokens,
+} from "../oauth.js";
 
-const refreshWindowMs = 60_000;
 const signInScope = `${clientScope} offline_access`;
 
-export type BrowserClientConfig = {
+export type BrowserSessionScope = {
   relayUrl: string;
   clientId: string;
+};
+
+export type BrowserClientConfig = BrowserSessionScope & {
   redirectUri: string;
 };
+
+export type BrowserStorageKeys = {
+  signIn: string;
+  accessToken: string;
+  refreshToken: string;
+  expiresAt: string;
+};
+
+function scopeNamespace(scope: BrowserSessionScope): string {
+  return `${encodeURIComponent(originOf(scope.relayUrl))}:${encodeURIComponent(scope.clientId)}`;
+}
+
+export function browserStorageKeys(scope: BrowserSessionScope): BrowserStorageKeys {
+  const namespace = scopeNamespace(scope);
+  return {
+    signIn: `exterior.${namespace}.signIn`,
+    accessToken: `exterior.${namespace}.accessToken`,
+    refreshToken: `exterior.${namespace}.refreshToken`,
+    expiresAt: `exterior.${namespace}.expiresAt`,
+  };
+}
 
 async function createAuthorizationRequest(input: BrowserClientConfig): Promise<{ url: string; codeVerifier: string; state: string }> {
   const server = await discover(input.relayUrl);
@@ -28,18 +73,16 @@ async function createAuthorizationRequest(input: BrowserClientConfig): Promise<{
   return { url: url.href, codeVerifier, state };
 }
 
-async function exchangeAuthorizationCode(input: BrowserClientConfig & {
-  callback: URL;
-  codeVerifier: string;
-  state: string;
-}): Promise<Tokens> {
-  const server = await discover(input.relayUrl);
+async function exchangeAuthorizationCode(
+  input: BrowserClientConfig & { callback: URL; codeVerifier: string; state: string; signal?: AbortSignal },
+): Promise<Tokens> {
+  const server = await discover(input.relayUrl, input.signal);
   const client = publicClient(input.clientId);
   let params: URLSearchParams;
   try {
     params = oauth.validateAuthResponse(server, client, input.callback, input.state);
   } catch (error) {
-    throw new Error(oauthMessage(error, "Sign in again."));
+    throw new Error(oauthMessage(error, "Sign in again."), { cause: error });
   }
   const response = await oauth.authorizationCodeGrantRequest(
     server,
@@ -48,15 +91,14 @@ async function exchangeAuthorizationCode(input: BrowserClientConfig & {
     params,
     input.redirectUri,
     input.codeVerifier,
-    requestOptions(input.relayUrl, originOf(input.relayUrl)),
+    { ...requestOptions(input.relayUrl, originOf(input.relayUrl)), signal: input.signal },
   );
   const tokens = await oauth.processAuthorizationCodeResponse(server, client, response).catch((error: unknown) => {
-    throw new Error(oauthMessage(error, "Sign in again."));
+    throw new Error(oauthMessage(error, "Sign in again."), { cause: error });
   });
   return toTokens(tokens);
 }
 
-/** An error response from the relay. Decide by `code`; `message` is for people. */
 export class RelayError extends Error {
   constructor(readonly code: ErrorCode, readonly status: number, message: string) {
     super(message);
@@ -64,7 +106,6 @@ export class RelayError extends Error {
   }
 }
 
-/** A connection the device started: dial `url` once, right away, as the agent's ACP address. */
 export type OpenedAgent = { url: string };
 
 export async function listDevices(relayUrl: string, accessToken: string, signal?: AbortSignal): Promise<Device[]> {
@@ -75,8 +116,9 @@ export async function listDevices(relayUrl: string, accessToken: string, signal?
   });
   const body: unknown = await response.json().catch(() => undefined);
   if (!response.ok) throw relayError(response.status, body, "The relay did not list devices.");
-  if (!isRecord(body) || !Array.isArray(body.devices)) throw new RelayError("server_error", response.status, "The relay did not list devices.");
-  return body.devices.filter(isDevice);
+  const parsed = DeviceListResponseSchema.safeParse(body);
+  if (!parsed.success) throw new RelayError("server_error", response.status, "The relay did not list devices.");
+  return parsed.data.devices;
 }
 
 export async function openConnection(
@@ -94,14 +136,18 @@ export async function openConnection(
   });
   const body: unknown = await response.json().catch(() => undefined);
   if (!response.ok) throw relayError(response.status, body, "The relay did not open the agent.");
-  if (!isRecord(body) || typeof body.url !== "string") throw new RelayError("server_error", response.status, "The relay did not open the agent.");
-  return { url: body.url };
+  const parsed = OpenConnectionResponseSchema.safeParse(body);
+  if (!parsed.success) throw new RelayError("server_error", response.status, "The relay did not open the agent.");
+  return { url: parsed.data.url };
 }
 
 export function relayError(status: number, body: unknown, fallback: string): RelayError {
-  const named = isRecord(body) && typeof body.code === "string" ? errorCodes.find((code) => code === body.code) : undefined;
+  const hasCode = isRecord(body) && typeof body.code === "string";
+  const named = hasCode ? errorCodes.find((code) => code === body.code) : undefined;
   const message = isRecord(body) && typeof body.message === "string" ? body.message : fallback;
-  return new RelayError(named ?? (status === 401 ? "unauthorized" : "server_error"), status, message);
+  if (hasCode) return new RelayError(named ?? "server_error", status, message);
+  const inferred: ErrorCode = status === 401 ? "unauthorized" : status === 403 ? "insufficient_scope" : "server_error";
+  return new RelayError(inferred, status, message);
 }
 
 export type BrowserStore = {
@@ -110,39 +156,33 @@ export type BrowserStore = {
   removeItem(key: string): void;
 };
 
-const signInKey = "exterior.signIn";
-const accessKey = "exterior.accessToken";
-const refreshKey = "exterior.refreshToken";
-const expiresKey = "exterior.expiresAt";
-
-export function isBrowserSignInResponse(url: URL, store: BrowserStore): boolean {
+export function isBrowserSignInResponse(url: URL, store: BrowserStore, scope: BrowserSessionScope): boolean {
   const params = url.searchParams;
   const hasResult = params.has("code") || params.has("error");
   const hasState = params.has("state");
   return params.has("iss")
     ? hasResult || hasState
-    : hasResult && hasState && store.getItem(signInKey) !== null;
+    : hasResult && hasState && store.getItem(browserStorageKeys(scope).signIn) !== null;
 }
 
-/**
- * Starts a sign-in and returns the relay address to send the person to. `clientId` is the https address of the
- * app's Client ID Metadata Document, or a client an account registered on the relay.
- */
 export async function beginBrowserSignIn(input: BrowserClientConfig & { store: BrowserStore; returnTo?: string }): Promise<string> {
   const returnTo = sameOriginReturnAddress(input.returnTo, new URL(input.redirectUri).origin);
   const { url, codeVerifier, state } = await createAuthorizationRequest(input);
-  input.store.setItem(signInKey, JSON.stringify({ codeVerifier, state, returnTo }));
+  input.store.setItem(browserStorageKeys(input).signIn, JSON.stringify({ codeVerifier, state, returnTo }));
   return url;
 }
 
-export async function finishBrowserSignIn({ callbackUrl, store, ...config }: BrowserClientConfig & {
-  callbackUrl: string;
-  store: BrowserStore;
-}): Promise<BrowserSignInResult> {
+export async function finishBrowserSignIn({
+  callbackUrl,
+  store,
+  signal,
+  ...config
+}: BrowserClientConfig & { callbackUrl: string; store: BrowserStore; signal?: AbortSignal }): Promise<BrowserSignInResult> {
   const redirect = new URL(config.redirectUri);
   const callback = new URL(callbackUrl);
   validateCallbackAddress(callback, redirect);
-  const stored = store.getItem(signInKey);
+  const keys = browserStorageKeys(config);
+  const stored = store.getItem(keys.signIn);
   const attempt = parseJson(stored ?? "");
   if (!isRecord(attempt) || typeof attempt.codeVerifier !== "string" || typeof attempt.state !== "string") {
     throw new Error("Sign-in was started in another tab or its session ended. Start sign-in again in this tab.");
@@ -153,20 +193,18 @@ export async function finishBrowserSignIn({ callbackUrl, store, ...config }: Bro
   }
   const returnTo = sameOriginReturnAddress(typeof attempt.returnTo === "string" ? attempt.returnTo : undefined, redirect.origin);
   const { codeVerifier, state } = attempt;
-  // A code redeems once, but a framework may mount the callback twice:
-  // racing callers for the same code share one redemption.
-  const key = `${config.relayUrl}\n${config.clientId}\n${config.redirectUri}\n${state}\n${callback.search}`;
+  const key = `${scopeNamespace(config)}\n${config.redirectUri}\n${state}\n${callback.search}`;
   const racing = pendingCallbackExchanges.get(key);
   if (racing) return racing;
-  const run = exchangeAuthorizationCode({ ...config, callback, codeVerifier, state })
+  const run = exchangeAuthorizationCode({ ...config, callback, codeVerifier, state, signal })
     .then((tokens) => {
-      writeBrowserTokens(store, tokens);
+      writeBrowserTokens(store, keys, tokens);
       return { ...tokens, returnTo };
     })
     .finally(() => {
       pendingCallbackExchanges.delete(key);
-      if (callback.searchParams.get("state") === state && store.getItem(signInKey) === stored) {
-        store.removeItem(signInKey);
+      if (callback.searchParams.get("state") === state && store.getItem(keys.signIn) === stored) {
+        store.removeItem(keys.signIn);
       }
     });
   pendingCallbackExchanges.set(key, run);
@@ -176,6 +214,7 @@ export async function finishBrowserSignIn({ callbackUrl, store, ...config }: Bro
 type BrowserSignInResult = Tokens & { returnTo?: string };
 
 const pendingCallbackExchanges = new Map<string, Promise<BrowserSignInResult>>();
+const pendingRefreshes = new Map<string, Promise<Tokens>>();
 
 function sameOriginReturnAddress(value: string | undefined, origin: string): string | undefined {
   if (value === undefined) return undefined;
@@ -199,47 +238,47 @@ function validateCallbackAddress(callback: URL, redirect: URL): void {
   }
 }
 
-/**
- * A live access token, refreshed within the last minute of its life, or undefined once the sign-in is gone. A relay
- * that does not answer the refresh rejects, and the sign-in is kept.
- */
-export async function storedAccessToken(input: { relayUrl: string; store: BrowserStore; clientId: string }): Promise<string | undefined> {
-  const accessToken = input.store.getItem(accessKey);
-  const expiresAt = Number(input.store.getItem(expiresKey));
+export async function storedAccessToken(input: BrowserSessionScope & { store: BrowserStore; signal?: AbortSignal }): Promise<string | undefined> {
+  const keys = browserStorageKeys(input);
+  const accessToken = input.store.getItem(keys.accessToken);
+  const expiresAt = Number(input.store.getItem(keys.expiresAt));
   if (accessToken && Number.isFinite(expiresAt) && expiresAt - Date.now() > refreshWindowMs) return accessToken;
-  const refreshToken = input.store.getItem(refreshKey);
+  const refreshToken = input.store.getItem(keys.refreshToken);
   if (!refreshToken) return undefined;
-  // A relay may rotate the refresh token on each use, so callers racing to refresh share one.
-  let refreshing = pendingRefreshes.get(refreshToken);
+  const refreshKey = `${scopeNamespace(input)}\n${refreshToken}`;
+  let refreshing = pendingRefreshes.get(refreshKey);
   if (!refreshing) {
-    refreshing = refreshAccessToken({ relayUrl: input.relayUrl, clientId: input.clientId, refreshToken })
+    refreshing = refreshAccessToken({ relayUrl: input.relayUrl, clientId: input.clientId, refreshToken, signal: input.signal })
       .then((tokens) => {
-        writeBrowserTokens(input.store, tokens);
+        writeBrowserTokens(input.store, keys, tokens);
         return tokens;
       })
-      .finally(() => pendingRefreshes.delete(refreshToken));
-    pendingRefreshes.set(refreshToken, refreshing);
+      .finally(() => pendingRefreshes.delete(refreshKey));
+    pendingRefreshes.set(refreshKey, refreshing);
   }
   try {
     return (await refreshing).accessToken;
   } catch (error) {
     if (!(error instanceof RefreshTokenRejectedError)) throw error;
-    clearBrowserSignIn(input.store);
+    clearBrowserSignIn(input.store, input);
     return undefined;
   }
 }
 
-const pendingRefreshes = new Map<string, Promise<Tokens>>();
-
-function writeBrowserTokens(store: BrowserStore, tokens: Tokens): void {
-  store.setItem(accessKey, tokens.accessToken);
-  store.setItem(expiresKey, String(tokens.expiresAt));
-  if (tokens.refreshToken) store.setItem(refreshKey, tokens.refreshToken);
+export function storedRefreshToken(store: BrowserStore, scope: BrowserSessionScope): string | undefined {
+  return store.getItem(browserStorageKeys(scope).refreshToken) ?? undefined;
 }
 
-export function clearBrowserSignIn(store: BrowserStore): void {
-  store.removeItem(signInKey);
-  store.removeItem(accessKey);
-  store.removeItem(refreshKey);
-  store.removeItem(expiresKey);
+function writeBrowserTokens(store: BrowserStore, keys: BrowserStorageKeys, tokens: Tokens): void {
+  store.setItem(keys.accessToken, tokens.accessToken);
+  store.setItem(keys.expiresAt, String(tokens.expiresAt));
+  if (tokens.refreshToken) store.setItem(keys.refreshToken, tokens.refreshToken);
+}
+
+export function clearBrowserSignIn(store: BrowserStore, scope: BrowserSessionScope): void {
+  const keys = browserStorageKeys(scope);
+  store.removeItem(keys.signIn);
+  store.removeItem(keys.accessToken);
+  store.removeItem(keys.refreshToken);
+  store.removeItem(keys.expiresAt);
 }

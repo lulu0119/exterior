@@ -1,0 +1,368 @@
+{
+  "version": "1",
+  "schema": "../schema/eap-v1.schema.json",
+  "cases": [
+    {
+      "name": "valid hello message for macos",
+      "schema": "HelloMessage",
+      "valid": true,
+      "value": {
+        "type": "hello",
+        "hostname": "studio-mac",
+        "platform": "macos",
+        "workingDirectory": "/Users/person/.local/share/exterior/workspace",
+        "agents": [
+          { "name": "claude", "agentType": "claude-acp" },
+          { "name": "work", "agentType": "opencode" }
+        ]
+      }
+    },
+    {
+      "name": "valid hello message with unknown additive field",
+      "schema": "HelloMessage",
+      "valid": true,
+      "value": {
+        "type": "hello",
+        "hostname": "dev-box",
+        "platform": "linux",
+        "workingDirectory": "/home/person/workspace",
+        "agents": [],
+        "extraField": "ignored-by-v1"
+      }
+    },
+    {
+      "name": "invalid hello message with empty hostname",
+      "schema": "HelloMessage",
+      "valid": false,
+      "value": {
+        "type": "hello",
+        "hostname": "",
+        "platform": "linux",
+        "workingDirectory": "/home/person/workspace",
+        "agents": []
+      }
+    },
+    {
+      "name": "invalid hello message with unknown platform",
+      "schema": "HelloMessage",
+      "valid": false,
+      "value": {
+        "type": "hello",
+        "hostname": "studio",
+        "platform": "darwin",
+        "workingDirectory": "/workspace",
+        "agents": []
+      }
+    },
+    {
+      "name": "invalid hello message with uppercase agentType",
+      "schema": "HelloMessage",
+      "valid": false,
+      "value": {
+        "type": "hello",
+        "hostname": "studio",
+        "platform": "windows",
+        "workingDirectory": "C:\\Users\\person\\workspace",
+        "agents": [{ "name": "work", "agentType": "OpenCode" }]
+      }
+    },
+    {
+      "name": "invalid hello message with control character in agent name",
+      "schema": "HelloMessage",
+      "valid": false,
+      "value": {
+        "type": "hello",
+        "hostname": "studio",
+        "platform": "linux",
+        "workingDirectory": "/workspace",
+        "agents": [{ "name": "bad\tname", "agentType": "opencode" }]
+      }
+    },
+    {
+      "name": "valid open_failed device-to-relay message",
+      "schema": "DeviceToRelay",
+      "valid": true,
+      "value": {
+        "type": "open_failed",
+        "connectionId": "tN3rXk0qZ1m9Wc2yPb7aHg",
+        "message": "Agent binary not found."
+      }
+    },
+    {
+      "name": "invalid open_failed with short connectionId",
+      "schema": "OpenFailedMessage",
+      "valid": false,
+      "value": {
+        "type": "open_failed",
+        "connectionId": "too-short",
+        "message": "Failed"
+      }
+    },
+    {
+      "name": "invalid open_failed with empty message",
+      "schema": "OpenFailedMessage",
+      "valid": false,
+      "value": {
+        "type": "open_failed",
+        "connectionId": "tN3rXk0qZ1m9Wc2yPb7aHg",
+        "message": ""
+      }
+    },
+    {
+      "name": "valid open relay-to-device message",
+      "schema": "RelayToDevice",
+      "valid": true,
+      "value": {
+        "type": "open",
+        "connectionId": "tN3rXk0qZ1m9Wc2yPb7aHg",
+        "agentName": "claude"
+      }
+    },
+    {
+      "name": "invalid open message with invalid connectionId characters",
+      "schema": "OpenMessage",
+      "valid": false,
+      "value": {
+        "type": "open",
+        "connectionId": "invalid/connection+id==",
+        "agentName": "claude"
+      }
+    },
+    {
+      "name": "valid mcp message frame without relatedRequestId",
+      "schema": "McpFrame",
+      "valid": true,
+      "value": {
+        "session": "sess-1",
+        "message": { "jsonrpc": "2.0", "id": 1, "method": "initialize" }
+      }
+    },
+    {
+      "name": "valid mcp message frame with numeric relatedRequestId",
+      "schema": "McpFrame",
+      "valid": true,
+      "value": {
+        "session": "sess-1",
+        "message": { "jsonrpc": "2.0", "method": "notifications/progress" },
+        "relatedRequestId": 42
+      }
+    },
+    {
+      "name": "valid mcp message frame with string relatedRequestId",
+      "schema": "McpFrame",
+      "valid": true,
+      "value": {
+        "session": "sess-1",
+        "message": { "jsonrpc": "2.0", "method": "notifications/progress" },
+        "relatedRequestId": "req-7"
+      }
+    },
+    {
+      "name": "valid mcp closed frame",
+      "schema": "McpFrame",
+      "valid": true,
+      "value": {
+        "session": "sess-1",
+        "closed": true
+      }
+    },
+    {
+      "name": "invalid mcp frame with closed false",
+      "schema": "McpFrame",
+      "valid": false,
+      "value": {
+        "session": "sess-1",
+        "closed": false
+      }
+    },
+    {
+      "name": "invalid mcp frame with extra envelope key",
+      "schema": "McpFrame",
+      "valid": false,
+      "value": {
+        "session": "sess-1",
+        "message": { "jsonrpc": "2.0" },
+        "unexpected": true
+      }
+    },
+    {
+      "name": "invalid mcp frame with non-object message array",
+      "schema": "McpFrame",
+      "valid": false,
+      "value": {
+        "session": "sess-1",
+        "message": []
+      }
+    },
+    {
+      "name": "valid device with known platform",
+      "schema": "Device",
+      "valid": true,
+      "value": {
+        "id": "d8f0c2a1b3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c",
+        "hostname": "studio-mac",
+        "platform": "macos",
+        "workingDirectory": "/Users/person/workspace",
+        "agents": [{ "name": "claude", "agentType": "claude-acp" }]
+      }
+    },
+    {
+      "name": "valid device with unknown future platform per EAP 6.1 MUST",
+      "schema": "Device",
+      "valid": true,
+      "value": {
+        "id": "d8f0c2a1b3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c",
+        "hostname": "bsd-workstation",
+        "platform": "freebsd",
+        "workingDirectory": "/usr/home/person/workspace",
+        "agents": [{ "name": "work", "agentType": "opencode" }]
+      }
+    },
+    {
+      "name": "invalid device with empty platform",
+      "schema": "Device",
+      "valid": false,
+      "value": {
+        "id": "d8f0c2a1b3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c",
+        "hostname": "bsd-workstation",
+        "platform": "",
+        "workingDirectory": "/usr/home/person/workspace",
+        "agents": []
+      }
+    },
+    {
+      "name": "valid device list response tolerating unknown platform",
+      "schema": "DeviceListResponse",
+      "valid": true,
+      "value": {
+        "devices": [
+          {
+            "id": "dev-1",
+            "hostname": "linux-box",
+            "platform": "linux",
+            "workingDirectory": "/home/ada/work",
+            "agents": [{ "name": "work", "agentType": "opencode" }]
+          },
+          {
+            "id": "dev-2",
+            "hostname": "future-os",
+            "platform": "plan9",
+            "workingDirectory": "/usr/ada/work",
+            "agents": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "valid open connection request",
+      "schema": "OpenConnectionRequest",
+      "valid": true,
+      "value": {
+        "deviceId": "dev-1",
+        "agentName": "claude"
+      }
+    },
+    {
+      "name": "invalid open connection request with newline in agentName",
+      "schema": "OpenConnectionRequest",
+      "valid": false,
+      "value": {
+        "deviceId": "dev-1",
+        "agentName": "claude\nnext"
+      }
+    },
+    {
+      "name": "valid open connection response",
+      "schema": "OpenConnectionResponse",
+      "valid": true,
+      "value": {
+        "url": "wss://relay.example.com/eap/v1/attach?ticket=abc123"
+      }
+    },
+    {
+      "name": "invalid open connection response with non-url",
+      "schema": "OpenConnectionResponse",
+      "valid": false,
+      "value": {
+        "url": "not-a-url"
+      }
+    },
+    {
+      "name": "valid open mcp endpoint response",
+      "schema": "OpenMcpEndpointResponse",
+      "valid": true,
+      "value": {
+        "url": "wss://relay.example.com/eap/v1/mcp-endpoints/socket?ticket=abc123",
+        "mcpUrl": "https://relay.example.com/eap/v1/mcp",
+        "token": "secret-endpoint-token"
+      }
+    },
+    {
+      "name": "invalid open mcp endpoint response missing token",
+      "schema": "OpenMcpEndpointResponse",
+      "valid": false,
+      "value": {
+        "url": "wss://relay.example.com/eap/v1/mcp-endpoints/socket?ticket=abc123",
+        "mcpUrl": "https://relay.example.com/eap/v1/mcp",
+        "token": ""
+      }
+    },
+    {
+      "name": "valid error body",
+      "schema": "ErrorBody",
+      "valid": true,
+      "value": {
+        "code": "target_not_found",
+        "message": "That device is not online."
+      }
+    },
+    {
+      "name": "valid insufficient_scope error body",
+      "schema": "ErrorBody",
+      "valid": true,
+      "value": {
+        "code": "insufficient_scope",
+        "message": "The token scope does not allow this endpoint."
+      }
+    },
+    {
+      "name": "invalid error body with unknown code",
+      "schema": "ErrorBody",
+      "valid": false,
+      "value": {
+        "code": "not_a_known_code",
+        "message": "Something failed."
+      }
+    },
+    {
+      "name": "invalid error body with empty message",
+      "schema": "ErrorBody",
+      "valid": false,
+      "value": {
+        "code": "server_error",
+        "message": ""
+      }
+    },
+    {
+      "name": "valid protected resource metadata",
+      "schema": "ProtectedResourceMetadata",
+      "valid": true,
+      "value": {
+        "resource": "https://relay.example.com",
+        "authorization_servers": ["https://relay.example.com/api/auth"],
+        "scopes_supported": ["eap:client", "eap:device", "offline_access"],
+        "bearer_methods_supported": ["header"],
+        "dpop_signing_alg_values_supported": ["ES256", "EdDSA"]
+      }
+    },
+    {
+      "name": "invalid protected resource metadata with empty authorization_servers",
+      "schema": "ProtectedResourceMetadata",
+      "valid": false,
+      "value": {
+        "resource": "https://relay.example.com",
+        "authorization_servers": []
+      }
+    }
+  ]
+}

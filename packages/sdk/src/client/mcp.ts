@@ -1,11 +1,17 @@
-import { closeReason, mcpEndpointsPath, mcpSocketCloseCodes, parseJson, parseMcpFrame, type McpFrame, type McpSocketCloseReason } from "../index.js";
-import { isRecord, originOf } from "../oauth.js";
+import {
+  closeReason,
+  mcpEndpointsPath,
+  mcpFrameBytes,
+  mcpSocketCloseCodes,
+  OpenMcpEndpointResponseSchema,
+  parseJson,
+  parseMcpFrame,
+  type McpFrame,
+  type McpSocketCloseReason,
+} from "../index.js";
+import { originOf } from "../oauth.js";
 import { relayError, RelayError } from "./oauth.js";
 
-/**
- * One MCP session on the page, shaped as the MCP SDK's `Transport`: pass it to `McpServer.connect`. Messages that
- * arrive before `start` wait for it.
- */
 export type McpTransport = {
   sessionId: string;
   start(): Promise<void>;
@@ -16,11 +22,6 @@ export type McpTransport = {
   onerror?: (error: Error) => void;
 };
 
-/**
- * An MCP endpoint the page serves. Give an agent `url` and `headers` as an HTTP MCP server, such as an ACP
- * `mcpServers` entry of type `http`. It lives until `close` or until the socket closes; `closed` names the
- * relay's reason, or undefined for any other close.
- */
 export type ServedMcp = {
   url: string;
   headers: { name: string; value: string }[];
@@ -28,10 +29,12 @@ export type ServedMcp = {
   close(): void;
 };
 
-/**
- * Opens an MCP endpoint on the relay and serves it from this page. `connect` is called once for each MCP session an
- * agent starts, with that session's transport; connect a new MCP server to it.
- */
+const utf8Encoder = new TextEncoder();
+
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason !== undefined ? signal.reason : new DOMException("The operation was aborted.", "AbortError");
+}
+
 export async function serveMcp(
   relayUrl: string,
   accessToken: string,
@@ -46,11 +49,13 @@ export async function serveMcp(
   });
   const body = parseJson(await response.text());
   if (!response.ok) throw relayError(response.status, body, "The relay did not open the MCP endpoint.");
-  if (!isRecord(body) || typeof body.url !== "string" || typeof body.mcpUrl !== "string" || typeof body.token !== "string") {
+  const parsed = OpenMcpEndpointResponseSchema.safeParse(body);
+  if (!parsed.success) {
     throw new RelayError("server_error", response.status, "The relay did not open the MCP endpoint.");
   }
+  if (signal?.aborted) throw abortReason(signal);
 
-  const socket = new WebSocket(body.url);
+  const socket = new WebSocket(parsed.data.url);
   const sessions = new Map<string, ReturnType<typeof createTransport>>();
   const closed = new Promise<McpSocketCloseReason | undefined>((resolve) => {
     socket.addEventListener("close", (event) => {
@@ -59,6 +64,7 @@ export async function serveMcp(
       resolve(closeReason(mcpSocketCloseCodes, event.code));
     });
   });
+
   socket.addEventListener("message", (event) => {
     const frame = typeof event.data === "string" ? parseMcpFrame(parseJson(event.data)) : undefined;
     if (!frame) return;
@@ -69,25 +75,61 @@ export async function serveMcp(
     }
     let session = sessions.get(frame.session);
     if (!session) {
-      session = createTransport(frame.session, (sent) => socket.send(JSON.stringify(sent)));
+      session = createTransport(frame.session, (payload) => {
+        if (socket.readyState !== WebSocket.OPEN) throw new Error("The MCP socket is not open.");
+        socket.send(payload);
+      });
       sessions.set(frame.session, session);
       connect(session.transport);
     }
     session.receive(frame.message);
   });
+
   await new Promise<void>((resolve, reject) => {
-    socket.addEventListener("open", () => resolve(), { once: true });
-    void closed.then(() => reject(new Error("The relay closed the MCP socket.")));
+    if (signal?.aborted) {
+      socket.close(1000);
+      reject(abortReason(signal));
+      return;
+    }
+    let settled = false;
+    const cleanup = () => {
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      socket.close(1000);
+      reject(abortReason(signal!));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    socket.addEventListener(
+      "open",
+      () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve();
+      },
+      { once: true },
+    );
+    void closed.then(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error("The relay closed the MCP socket."));
+    });
   });
+
   return {
-    url: body.mcpUrl,
-    headers: [{ name: "Authorization", value: `Bearer ${body.token}` }],
+    url: parsed.data.mcpUrl,
+    headers: [{ name: "Authorization", value: `Bearer ${parsed.data.token}` }],
     closed,
     close: () => socket.close(1000),
   };
 }
 
-function createTransport(sessionId: string, send: (frame: McpFrame) => void) {
+function createTransport(sessionId: string, send: (payload: string) => void) {
   let started = false;
   let ended = false;
   const waiting: object[] = [];
@@ -99,9 +141,17 @@ function createTransport(sessionId: string, send: (frame: McpFrame) => void) {
     },
     async send(message, options) {
       if (ended) throw new Error("The MCP session ended.");
-      send({ session: sessionId, message, ...(options?.relatedRequestId === undefined ? {} : { relatedRequestId: options.relatedRequestId }) });
+      const frame: McpFrame = {
+        session: sessionId,
+        message,
+        ...(options?.relatedRequestId === undefined ? {} : { relatedRequestId: options.relatedRequestId }),
+      };
+      const payload = JSON.stringify(frame);
+      if (utf8Encoder.encode(payload).byteLength > mcpFrameBytes) {
+        throw new Error(`MCP frame exceeds ${mcpFrameBytes} bytes.`);
+      }
+      send(payload);
     },
-    // Stops this session on the page only. The relay ends a session when the agent does, or when the endpoint closes.
     async close() {
       end();
     },

@@ -1,5 +1,6 @@
 import * as oauth from "oauth4webapi";
 import type { DeviceKey } from "./dpop.js";
+import { isRecord } from "./index.js";
 
 export type Tokens = {
   accessToken: string;
@@ -18,28 +19,41 @@ export async function refreshAccessToken(input: {
   relayUrl: string;
   clientId: string;
   refreshToken: string;
-  /** The key a device's tokens are bound to. The new tokens are bound to it too. */
   deviceKey?: DeviceKey;
   signal?: AbortSignal;
 }): Promise<Tokens> {
   const server = await discover(input.relayUrl, input.signal);
   const client = publicClient(input.clientId);
-  const response = await oauth.refreshTokenGrantRequest(server, client, oauth.None(), input.refreshToken, {
-    ...requestOptions(input.relayUrl, originOf(input.relayUrl)),
-    ...(input.deviceKey ? { DPoP: oauth.DPoP(client, input.deviceKey) } : {}),
-    signal: input.signal,
-  });
-  const tokens = await oauth.processRefreshTokenResponse(server, client, response).catch((error: unknown) => {
-    if (error instanceof oauth.ResponseBodyError && ["invalid_grant", "invalid_client", "unauthorized_client", "access_denied"].includes(error.error)) {
-      throw new RefreshTokenRejectedError();
+  const dpop = input.deviceKey ? oauth.DPoP(client, input.deviceKey) : undefined;
+  const maxAttempts = dpop ? 2 : 1;
+
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const response = await oauth.refreshTokenGrantRequest(server, client, oauth.None(), input.refreshToken, {
+        ...requestOptions(input.relayUrl, originOf(input.relayUrl)),
+        ...(dpop ? { DPoP: dpop } : {}),
+        signal: input.signal,
+      });
+      return toTokens(await oauth.processRefreshTokenResponse(server, client, response), input.refreshToken);
+    } catch (error) {
+      if (dpop && oauth.isDPoPNonceError(error) && attempt + 1 < maxAttempts) continue;
+      if (
+        error instanceof oauth.ResponseBodyError &&
+        ["invalid_grant", "invalid_client", "unauthorized_client", "access_denied"].includes(error.error)
+      ) {
+        throw new RefreshTokenRejectedError();
+      }
+      throw new Error(oauthMessage(error, "Sign in again."), { cause: error });
     }
-    throw new Error(oauthMessage(error, "Sign in again."));
-  });
-  return toTokens(tokens, input.refreshToken);
+  }
 }
 
-/** Revokes a refresh token, so it no longer signs anything in. */
-export async function revokeRefreshToken(input: { relayUrl: string; clientId: string; refreshToken: string; signal?: AbortSignal }): Promise<void> {
+export async function revokeRefreshToken(input: {
+  relayUrl: string;
+  clientId: string;
+  refreshToken: string;
+  signal?: AbortSignal;
+}): Promise<void> {
   const server = await discover(input.relayUrl, input.signal);
   const response = await oauth.revocationRequest(server, publicClient(input.clientId), oauth.None(), input.refreshToken, {
     ...httpOptions(input.relayUrl),
@@ -47,36 +61,36 @@ export async function revokeRefreshToken(input: { relayUrl: string; clientId: st
     signal: input.signal,
   });
   await oauth.processRevocationResponse(response).catch((error: unknown) => {
-    throw new Error(oauthMessage(error, "The relay did not revoke the sign-in."));
+    throw new Error(oauthMessage(error, "The relay did not revoke the sign-in."), { cause: error });
   });
 }
 
-/**
- * Finds the relay's authorization server: the relay's protected resource metadata (RFC 9728) names it,
- * and its own metadata (RFC 8414) names its endpoints.
- */
 export async function discover(relayUrl: string, signal?: AbortSignal): Promise<oauth.AuthorizationServer> {
   const origin = originOf(relayUrl);
-  const unreachable = () => new Error(`The relay did not answer at ${origin}.`);
+  const unreachable = (cause?: unknown) => new Error(`The relay did not answer at ${origin}.`, cause === undefined ? undefined : { cause });
   let issuer: URL;
   try {
-    const resource = await oauth.processResourceDiscoveryResponse(new URL(origin), await oauth.resourceDiscoveryRequest(new URL(origin), { ...httpOptions(relayUrl), signal }));
+    const resource = await oauth.processResourceDiscoveryResponse(
+      new URL(origin),
+      await oauth.resourceDiscoveryRequest(new URL(origin), { ...httpOptions(relayUrl), signal }),
+    );
     const named = resource.authorization_servers?.[0];
     if (!named) throw unreachable();
     issuer = new URL(named);
-  } catch {
-    throw unreachable();
+  } catch (error) {
+    throw unreachable(error);
   }
-  // RFC 8414 first, then OpenID Connect Discovery, which an authorization server with a path often serves instead.
+  let lastError: unknown;
   for (const algorithm of ["oauth2", "oidc"] as const) {
     try {
       const response = await oauth.discoveryRequest(issuer, { ...httpOptions(relayUrl), algorithm, signal });
       return await oauth.processDiscoveryResponse(issuer, response);
-    } catch {
+    } catch (error) {
+      lastError = error;
       if (signal?.aborted) break;
     }
   }
-  throw unreachable();
+  throw unreachable(lastError);
 }
 
 export function publicClient(clientId: string): oauth.Client {
@@ -109,6 +123,4 @@ export function oauthMessage(error: unknown, fallback: string): string {
   return fallback;
 }
 
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+export { isRecord };

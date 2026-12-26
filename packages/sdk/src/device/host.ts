@@ -3,86 +3,81 @@ import { StringDecoder } from "node:string_decoder";
 import WebSocket from "ws";
 import { dpopProof, type DeviceKey } from "../dpop.js";
 import { heartbeat } from "../heartbeat.js";
-import { agentSocketPath, attachCloseCodes, maxFailureLength, relayWebSocketUrl, type AgentSlot, type DeviceMessage, type DevicePlatform, type RelayMessage } from "../index.js";
+import {
+  agentSocketPath,
+  attachCloseCodes,
+  defaultHeartbeatMs,
+  maxFailureLength,
+  maxUnsentBytes,
+  relayWebSocketUrl,
+  type AgentSlot,
+  type DeviceMessage,
+  type KnownDevicePlatform,
+  type RelayMessage,
+} from "../index.js";
 import { consumeAgentChunk, webSocketTextToAgentLine } from "./frames.js";
-import { defaultHeartbeatMs, dialRelay } from "./socket.js";
+import { dialRelay } from "./socket.js";
 
-const maxUnsentBytes = 1_048_576;
-
-/**
- * An agent process the device started. `stop` ends it, with its whole tree. The device reads its standard output
- * and nothing else, so a launcher that pipes standard error must drain it.
- */
 export type StartedAgent = { child: ChildProcess; stop(): void };
 
-/** Starts the named agent in `workingDirectory`, or answers why it cannot, in words the client may show. */
 export type LaunchAgent = (agentName: string, workingDirectory: string) => StartedAgent | string;
 
 export type DeviceHost = {
-  /** The device socket opened: say hello on it, and send through `send` until `detach`. */
   attach(send: (message: DeviceMessage) => void): void;
   detach(): void;
-  /** Offers a new list from the next `open` on, and says hello again. Running agents keep running. */
   setAgents(agents: readonly AgentSlot[]): void;
-  /** Agents started from here on work in `directory`, and the device says hello again. */
   setWorkingDirectory(directory: string): void;
   receive(message: RelayMessage): void;
-  /** Stops every agent, as the device is shutting down. */
   stop(): void;
 };
 
-/**
- * Runs a device's agents: one process per connection the relay opens, each carried on its own agent socket.
- * A connection does not depend on the device socket, so agents keep running while it reconnects.
- */
 export function createDeviceHost(input: {
   relayUrl: string;
-  /** Proves on each agent socket that this device, and no other, answers the connection. */
   deviceKey: DeviceKey;
   hostname: string;
-  platform: DevicePlatform;
+  platform: KnownDevicePlatform;
   workingDirectory: string;
   agents: readonly AgentSlot[];
   launch: LaunchAgent;
-  /** How often each agent socket is pinged. */
   heartbeatMs?: number;
 }): DeviceHost {
-  const running = new Map<string, () => void>();
-  let offered = input.agents;
+  let agents = input.agents.map((agent) => ({ name: agent.name, agentType: agent.agentType }));
   let workingDirectory = input.workingDirectory;
+  const running = new Map<string, () => void>();
   let send: ((message: DeviceMessage) => void) | undefined;
 
-  const hello = (): void => {
+  const sendHello = (): void => {
     send?.({
       type: "hello",
-      hostname: input.hostname.slice(0, 256),
-      workingDirectory,
-      agents: offered.map((agent) => ({ name: agent.name, agentType: agent.agentType })),
+      hostname: input.hostname,
       platform: input.platform,
+      workingDirectory,
+      agents: agents.map((agent) => ({ name: agent.name, agentType: agent.agentType })),
     });
   };
-  // Without a device socket the relay hears nothing, and its open times out.
-  const fail = (connectionId: string, message: string): void => send?.({ type: "open_failed", connectionId, message: clip(message) });
+  const fail = (connectionId: string, message: string): void => {
+    send?.({ type: "open_failed", connectionId, message: clip(message) });
+  };
 
   return {
     attach(next) {
       send = next;
-      hello();
+      sendHello();
     },
     detach() {
       send = undefined;
     },
-    setAgents(agents) {
-      offered = agents;
-      hello();
+    setAgents(next) {
+      agents = next.map((agent) => ({ name: agent.name, agentType: agent.agentType }));
+      sendHello();
     },
     setWorkingDirectory(directory) {
       workingDirectory = directory;
-      hello();
+      sendHello();
     },
     receive({ connectionId, agentName }) {
       if (running.has(connectionId)) return;
-      if (!offered.some((agent) => agent.name === agentName)) {
+      if (!agents.some((agent) => agent.name === agentName)) {
         fail(connectionId, "That agent is not configured.");
         return;
       }
@@ -91,22 +86,39 @@ export function createDeviceHost(input: {
         fail(connectionId, started);
         return;
       }
+      let exited = started.child.exitCode !== null || started.child.signalCode !== null;
+      let carrying = false;
       let stop = (): void => started.stop();
       running.set(connectionId, () => stop());
+      started.child.once("close", () => {
+        exited = true;
+        if (!carrying && running.delete(connectionId)) fail(connectionId, "The agent exited before connecting.");
+      });
       started.child.once("error", (error) => {
         if (started.child.pid !== undefined) return;
-        running.delete(connectionId);
-        fail(connectionId, error.message);
+        exited = true;
+        if (running.delete(connectionId)) fail(connectionId, error.message);
       });
       started.child.once("spawn", () => {
+        if (exited || !running.has(connectionId)) return;
         const url = relayWebSocketUrl(input.relayUrl, agentSocketPath(connectionId));
-        void dpopProof(input.deviceKey, "GET", url).then((proof) => {
-          // Stopped while the proof was made.
-          if (!running.has(connectionId)) return;
-          const socket = dialRelay(url, { dpop: proof });
-          stop = carryAgent(started, socket, input.heartbeatMs ?? defaultHeartbeatMs);
-          socket.once("close", () => running.delete(connectionId));
-        });
+        void dpopProof(input.deviceKey, "GET", url)
+          .then((proof) => {
+            if (exited || started.child.exitCode !== null || started.child.signalCode !== null || !running.has(connectionId)) {
+              if (running.delete(connectionId)) fail(connectionId, "The agent exited before connecting.");
+              return;
+            }
+            carrying = true;
+            const socket = dialRelay(url, { dpop: proof });
+            stop = carryAgent(started, socket, input.heartbeatMs ?? defaultHeartbeatMs);
+            socket.once("close", () => running.delete(connectionId));
+          })
+          .catch((error: unknown) => {
+            if (running.delete(connectionId)) {
+              fail(connectionId, error instanceof Error ? error.message : "Failed to prove device key.");
+            }
+            started.stop();
+          });
       });
     },
     stop() {
@@ -117,16 +129,10 @@ export function createDeviceHost(input: {
   };
 }
 
-/**
- * Carries ACP between an agent's standard streams and its agent socket: each frame is a line on its input, and
- * each line it writes is a frame. Each side waits for the other to
- * catch up, so a slow client slows the agent instead of filling memory. When the agent ends, the socket closes
- * normally; when the socket closes, the agent is stopped. Returns a function that stops both, as the device shuts down.
- */
 export function carryAgent(agent: StartedAgent, socket: WebSocket, heartbeatMs: number): () => void {
   const { child } = agent;
-  let exited = false;
-  // Going away, not the agent ending: the relay tells the client the device is gone.
+  child.stdin?.on("error", () => undefined);
+  let exited = child.exitCode !== null || child.signalCode !== null;
   let goingAway = false;
   const closeSocket = (): void => {
     if (goingAway) socket.close(1001, "device_stopping");
@@ -146,6 +152,7 @@ export function carryAgent(agent: StartedAgent, socket: WebSocket, heartbeatMs: 
   const decoder = new StringDecoder("utf8");
   let pending = "";
   const sendFrame = (frame: string): void => {
+    if (socket.readyState !== WebSocket.OPEN) return;
     socket.send(frame, () => {
       if (socket.bufferedAmount <= maxUnsentBytes) child.stdout?.resume();
     });
@@ -168,13 +175,17 @@ export function carryAgent(agent: StartedAgent, socket: WebSocket, heartbeatMs: 
       return;
     }
     heartbeat(socket, heartbeatMs);
-    // The agent's output is read only once it has somewhere to go; until then the agent waits on its pipe.
     child.stdout?.on("data", (chunk: Buffer) => takeStdout(decoder.write(chunk)));
     child.stdout?.on("end", () => takeStdout(decoder.end()));
   });
   socket.on("message", (data, isBinary) => {
+    if (isBinary) {
+      socket.close(1003, "binary");
+      stopAgent();
+      return;
+    }
     const stdin = child.stdin;
-    if (isBinary || !stdin?.writable) return;
+    if (!stdin?.writable) return;
     const line = webSocketTextToAgentLine(data.toString());
     if (line === undefined) return;
     if (!stdin.write(line)) {
@@ -191,13 +202,16 @@ export function carryAgent(agent: StartedAgent, socket: WebSocket, heartbeatMs: 
   };
 }
 
-/** The platform to report for a Node.js `process.platform`, or none for a system EAP does not name. */
-export function devicePlatform(nodePlatform: string): DevicePlatform | undefined {
+export function devicePlatform(nodePlatform: string): KnownDevicePlatform | undefined {
   switch (nodePlatform) {
-    case "darwin": return "macos";
-    case "win32": return "windows";
-    case "linux": return "linux";
-    default: return undefined;
+    case "darwin":
+      return "macos";
+    case "win32":
+      return "windows";
+    case "linux":
+      return "linux";
+    default:
+      return undefined;
   }
 }
 
