@@ -6,8 +6,5 @@ onlyBuiltDependencies:
   - esbuild
   - better-sqlite3
 
-patchedDependencies:
-  "@hafbit/react-acp@0.1.9": patches/@hafbit__react-acp@0.1.9.patch
-
 overrides:
   zod: ^4.6.7
