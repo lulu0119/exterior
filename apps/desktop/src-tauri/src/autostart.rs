@@ -1,12 +1,7 @@
-//! Start at login. On Windows the app writes its own `HKCU\…\Run` value with a quoted path,
-//! as opencodex does, because the autostart plugin tries HKLM first and leaves the path
-//! unquoted. macOS (a LaunchAgent) and Linux (an XDG autostart entry) use the plugin.
-
 use tauri::AppHandle;
 
 #[cfg(windows)]
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-/// The product name: Tauri's uninstaller deletes the `Run` value of that name.
 #[cfg(windows)]
 const VALUE: &str = "Exterior";
 
@@ -51,8 +46,6 @@ pub fn set(app: &AppHandle, enable: bool) {
     };
 }
 
-/// Turns start at login on the first time a bundled app runs, as Ollama does, and leaves the
-/// person's later choice alone. A development binary is not a stable path, so it does not register.
 pub fn first_run(app: &AppHandle) {
     if !registers_at_first_run() {
         return;
@@ -66,8 +59,10 @@ pub fn first_run(app: &AppHandle) {
     let _ = std::fs::write(marker, "");
 }
 
-/// On macOS only the bundled `.app` is a login item. The person can still turn the tray item on.
 fn registers_at_first_run() -> bool {
+    if cfg!(debug_assertions) {
+        return false;
+    }
     #[cfg(target_os = "macos")]
     {
         std::env::current_exe().is_ok_and(|path| {

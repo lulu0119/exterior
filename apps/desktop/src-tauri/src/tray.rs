@@ -1,17 +1,13 @@
-//! The tray stays resident while no window exists. Items keep their handles and change
-//! with `set_text`: rebuilding a menu while it is open crashes on macOS.
-
+use exterior_core::storage::DaemonStatus;
+use exterior_core::supervisor::{RelayPhase, RelayView};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Wry};
-
-use crate::daemons::{Phase, RelayView};
 
 pub struct Tray {
     status: MenuItem<Wry>,
 }
 
-/// Quitting stops the daemons, so the item says the device goes offline (ADR 0018).
 pub const QUIT_ITEM: &str = "Quit, Device Goes Offline";
 
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
@@ -41,7 +37,6 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let mut icon = TrayIconBuilder::with_id("tray").tooltip("Exterior");
     #[cfg(target_os = "macos")]
     {
-        // A template glyph follows the menu bar's light and dark appearance. The app icon is a black tile.
         icon = icon
             .icon(tauri::image::Image::from_bytes(include_bytes!(
                 "../icons/tray-template.png"
@@ -68,7 +63,6 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             "quit" => crate::quit(app),
             _ => {}
         })
-        // Linux tray hosts deliver no clicks, so there the menu is the only way in.
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -93,14 +87,13 @@ pub fn show(app: &AppHandle, views: &[RelayView]) {
     }
 }
 
-/// One line for the whole device: the relay that needs the person first, then progress.
 fn summary(views: &[RelayView]) -> String {
     if views.is_empty() {
         return "Not signed in to a relay".into();
     }
     if let Some(view) = views
         .iter()
-        .find(|view| view.phase == Phase::SignInRequired)
+        .find(|view| view.phase == RelayPhase::SignInRequired)
     {
         return format!("Sign in again to {}", host(&view.relay_url));
     }
@@ -111,26 +104,25 @@ fn summary(views: &[RelayView]) -> String {
             _ => format!("Connected to {} relays", views.len()),
         };
     }
-    if let Some(view) = views.iter().find(|view| view.phase == Phase::Elsewhere) {
+    if let Some(view) = views.iter().find(|view| view.phase == RelayPhase::Elsewhere) {
         return format!("{} is served by another daemon", host(&view.relay_url));
     }
-    if views.iter().all(|view| view.phase == Phase::Stopped) {
+    if views.iter().all(|view| view.phase == RelayPhase::Stopped) {
         return "Stopped".into();
     }
     let waiting = views
         .iter()
-        .find(|view| !is_connected(view) && view.phase != Phase::Stopped)
+        .find(|view| !is_connected(view) && view.phase != RelayPhase::Stopped)
         .unwrap_or(&views[0]);
     format!("Connecting to {}…", host(&waiting.relay_url))
 }
 
 fn is_connected(view: &RelayView) -> bool {
-    view.phase == Phase::Running
+    view.phase == RelayPhase::Running
         && view
             .state
             .as_ref()
-            .and_then(|state| state["status"].as_str())
-            == Some("connected")
+            .is_some_and(|state| state.status == DaemonStatus::Connected)
 }
 
 fn host(relay_url: &str) -> &str {

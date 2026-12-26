@@ -1,25 +1,14 @@
 import { Button } from "@exterior/ui/button";
 import { open as openFolderPicker } from "@tauri-apps/plugin-dialog";
-import { useCallback, useEffect, useState } from "react";
-import { api, errorText, type WorkingDirectory } from "./api";
+import { useState } from "react";
+import { errorText } from "./api";
+import { useDesktopState } from "./desktop-store";
 import { InsetGroup, InsetRow, SectionIntro } from "./inset-group";
 
-type Load<T> = { kind: "loading" } | { kind: "ready"; value: T } | { kind: "error"; message: string };
-
 export function SettingsSection() {
-  const [load, setLoad] = useState<Load<WorkingDirectory>>({ kind: "loading" });
+  const { workingDirectory: load, setWorkingDirectory, resetWorkingDirectory } = useDesktopState();
   const [choosing, setChoosing] = useState(false);
   const [error, setError] = useState<string>();
-
-  const reload = useCallback(() => {
-    api.workingDirectory().then(
-      (value) => setLoad({ kind: "ready", value }),
-      (failure: unknown) => setLoad({ kind: "error", message: errorText(failure) }),
-    );
-  }, []);
-  useEffect(() => {
-    reload();
-  }, [reload]);
 
   const choose = async () => {
     setChoosing(true);
@@ -29,8 +18,7 @@ export function SettingsSection() {
       const picked = await openFolderPicker({ directory: true, multiple: false, defaultPath: current });
       const directory = Array.isArray(picked) ? picked[0] : picked;
       if (!directory) return;
-      await api.setWorkingDirectory(directory);
-      reload();
+      await setWorkingDirectory(directory);
     } catch (failure) {
       setError(errorText(failure));
     } finally {
@@ -42,8 +30,7 @@ export function SettingsSection() {
     setChoosing(true);
     setError(undefined);
     try {
-      await api.resetWorkingDirectory();
-      reload();
+      await resetWorkingDirectory();
     } catch (failure) {
       setError(errorText(failure));
     } finally {

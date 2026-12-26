@@ -1,111 +1,133 @@
 import { AgentIcon } from "@exterior/ui/agent-icon";
+import { Badge } from "@exterior/ui/badge";
 import { Button } from "@exterior/ui/button";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@exterior/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@exterior/ui/dialog";
 import { Input } from "@exterior/ui/input";
 import { cn } from "cn";
 import { useEffect, useState } from "react";
-import { api, errorText, type RelayView, type SignInEvent } from "./api";
+import { api, errorText, type RelayView } from "./api";
+import { useDesktopState, type SignInStage } from "./desktop-store";
 import { InsetGroup, InsetRow, SectionIntro } from "./inset-group";
 import { relayHost, relayStatus, type Tone } from "./relay-status";
 
-type Load = { kind: "loading" } | { kind: "ready"; relays: RelayView[] } | { kind: "error"; message: string };
-
-type SignIn =
-  | { stage: "closed" }
-  | { stage: "form"; relay: string; error?: string }
-  | { stage: "starting"; relay: string }
-  | { stage: "waiting"; relay: string; code: string; url: string; expiresAt: number };
-
 export function RelaysSection() {
-  const [load, setLoad] = useState<Load>({ kind: "loading" });
-  const [signIn, setSignIn] = useState<SignIn>({ stage: "closed" });
-  const now = useClock(load.kind === "ready" && load.relays.some((relay) => relay.phase === "restarting"));
+  const {
+    relays: load,
+    agentIcons,
+    signIn,
+    openSignInForm,
+    updateSignInRelay,
+    startSignIn,
+    cancelSignIn,
+    signOut,
+    startDaemon,
+  } = useDesktopState();
+  const now = useClock(load.kind === "ready" && load.value.some((relay) => relay.phase === "restarting"));
 
-  useEffect(() => {
-    const ready = (relays: RelayView[]) => setLoad({ kind: "ready", relays });
-    api.relays().then(ready, (error: unknown) => setLoad({ kind: "error", message: errorText(error) }));
-    const unlisten = api.onRelays(ready);
-    return () => void unlisten.then((stop) => stop());
-  }, []);
-
-  useEffect(() => {
-    const unlisten = api.onSignIn((event: SignInEvent) => {
-      setSignIn((current) => {
-        if (current.stage === "closed") return current;
-        if (event.event === "code") return { stage: "waiting", relay: event.relayUrl, code: event.userCode, url: event.verificationUri, expiresAt: event.expiresAt };
-        if (event.event === "signed-in") return { stage: "closed" };
-        return { stage: "form", relay: current.relay, error: event.message || "Sign-in stopped." };
-      });
-    });
-    return () => void unlisten.then((stop) => stop());
-  }, []);
-
-  const start = async (relay: string) => {
-    setSignIn({ stage: "starting", relay });
-    try {
-      await api.signIn(relay);
-    } catch (error) {
-      setSignIn({ stage: "form", relay, error: errorText(error) });
-    }
-  };
-  const cancel = () => {
-    void api.cancelSignIn();
-    setSignIn({ stage: "closed" });
-  };
-
-  const relays = load.kind === "ready" ? load.relays : [];
-  const icons = useAgentIcons();
-  const openForm = () => setSignIn({ stage: "form", relay: "" });
+  const relays = load.kind === "ready" ? load.value : [];
   return (
     <section aria-labelledby="section-title" className="flex flex-col gap-4">
       <SectionIntro title="Relays">Web apps reach this device's agents through the relays it is signed in to.</SectionIntro>
       {relays.length > 0 && signIn.stage === "closed" ? (
         <div className="flex justify-end">
-          <Button onClick={openForm}>Sign in to a relay</Button>
+          <Button onClick={openSignInForm}>Sign in to a relay</Button>
         </div>
       ) : null}
-      {signIn.stage !== "closed" ? <SignInPanel signIn={signIn} onStart={start} onCancel={cancel} onChange={(relay) => setSignIn({ stage: "form", relay })} /> : null}
+      {signIn.stage !== "closed" ? (
+        <SignInPanel
+          signIn={signIn}
+          onStart={(relay) => void startSignIn(relay)}
+          onCancel={cancelSignIn}
+          onChange={updateSignInRelay}
+        />
+      ) : null}
       {load.kind === "loading" ? <p className="py-6 text-sm text-muted-foreground">Checking sign-ins…</p> : null}
-      {load.kind === "error" ? <p className="text-sm text-danger-600 dark:text-danger-400">Could not read this device's sign-ins: {load.message}</p> : null}
+      {load.kind === "error" ? (
+        <p className="text-sm text-danger-600 dark:text-danger-400">Could not read this device's sign-ins: {load.message}</p>
+      ) : null}
       {load.kind === "ready" && relays.length === 0 && signIn.stage === "closed" ? (
         <InsetGroup>
           <InsetRow
             title="This device is not signed in"
             detail="Sign in to a relay with your Exterior account, and web apps you allow can open this device's agents."
           >
-            <Button onClick={openForm}>Sign in to a relay</Button>
+            <Button onClick={openSignInForm}>Sign in to a relay</Button>
           </InsetRow>
         </InsetGroup>
       ) : null}
       {relays.length > 0 ? (
         <InsetGroup>
-          {relays.map((relay) => <RelayRow key={relay.relayUrl} relay={relay} now={now} icons={icons} onSignIn={() => void start(relay.relayUrl)} />)}
+          {relays.map((relay) => (
+            <RelayRow
+              key={`${relay.relayUrl}::${relay.account ?? "default"}`}
+              relay={relay}
+              now={now}
+              icons={agentIcons}
+              onSignIn={() => void startSignIn(relay.relayUrl, relay.account)}
+              onStart={() => startDaemon(relay.relayUrl, relay.account)}
+              onSignOut={() => signOut(relay.relayUrl, relay.account)}
+            />
+          ))}
         </InsetGroup>
       ) : null}
     </section>
   );
 }
 
-function RelayRow({ relay, now, icons, onSignIn }: { relay: RelayView; now: number; icons: Map<string, string | undefined>; onSignIn: () => void }) {
+function RelayRow({
+  relay,
+  now,
+  icons,
+  onSignIn,
+  onStart,
+  onSignOut,
+}: {
+  relay: RelayView;
+  now: number;
+  icons: Map<string, string | undefined>;
+  onSignIn: () => void;
+  onStart: () => Promise<void>;
+  onSignOut: () => Promise<void>;
+}) {
   const status = relayStatus(relay, now);
   const [starting, setStarting] = useState(false);
+  const unavailable = relay.state?.unavailableAgents ?? [];
+  const showAccount = Boolean(relay.account && relay.account !== "default");
+
   return (
     <div className="flex items-start gap-4 p-4">
       <div className="flex min-w-0 flex-1 flex-col gap-2">
         <div className="flex items-center gap-2">
           <span className="selectable truncate text-sm leading-6 font-medium">{relayHost(relay.relayUrl)}</span>
+          {showAccount ? <Badge variant="secondary">{relay.account}</Badge> : null}
           <StatusLabel tone={status.tone}>{status.label}</StatusLabel>
         </div>
-        {status.agents?.length ? <AgentMarks names={status.agents} icons={icons} /> : <p className="selectable text-sm leading-5 text-muted-foreground">{status.detail}</p>}
+        {status.agents?.length ? (
+          <AgentMarks names={status.agents} icons={icons} />
+        ) : (
+          <p className="selectable text-sm leading-5 text-muted-foreground">{status.detail}</p>
+        )}
+        {unavailable.length > 0 ? (
+          <p className="text-xs leading-5 text-amber-700 dark:text-amber-400">
+            Unavailable: {unavailable.map((item) => `${item.name} (${item.reason})`).join(", ")}
+          </p>
+        ) : null}
       </div>
       <div className="flex shrink-0 items-center gap-2">
         {status.action === "sign-in" ? <Button size="sm" onClick={onSignIn}>Sign in again</Button> : null}
         {status.action === "start" ? (
-          <Button size="sm" loading={starting} onClick={() => { setStarting(true); void api.startDaemon(relay.relayUrl).finally(() => setStarting(false)); }}>
+          <Button
+            size="sm"
+            loading={starting}
+            onClick={() => {
+              setStarting(true);
+              void onStart().finally(() => setStarting(false));
+            }}
+          >
             Start
           </Button>
         ) : null}
-        <SignOutButton relayUrl={relay.relayUrl} />
+        <SignOutButton relayUrl={relay.relayUrl} onSignOut={onSignOut} />
       </div>
     </div>
   );
@@ -135,28 +157,6 @@ function AgentMarks({ names, icons }: { names: string[]; icons: Map<string, stri
   );
 }
 
-/** Agent names from the daemon, matched to registry marks through the configurations on this device. */
-function useAgentIcons(): Map<string, string | undefined> {
-  const [icons, setIcons] = useState<Map<string, string | undefined>>(new Map());
-  useEffect(() => {
-    let gone = false;
-    const load = () => {
-      Promise.all([api.agents(), api.agentTypes()]).then(([agents, types]) => {
-        if (gone) return;
-        const byType = new Map(types.map((type) => [type.id, type.icon]));
-        setIcons(new Map(agents.map((agent) => [agent.name, byType.get(agent.agentType)])));
-      }, () => undefined);
-    };
-    load();
-    window.addEventListener("focus", load);
-    return () => {
-      gone = true;
-      window.removeEventListener("focus", load);
-    };
-  }, []);
-  return icons;
-}
-
 function StatusLabel({ tone, children }: { tone: Tone; children: string }) {
   return (
     <span
@@ -183,7 +183,7 @@ function StatusLabel({ tone, children }: { tone: Tone; children: string }) {
   );
 }
 
-function SignOutButton({ relayUrl }: { relayUrl: string }) {
+function SignOutButton({ relayUrl, onSignOut }: { relayUrl: string; onSignOut: () => Promise<void> }) {
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
@@ -192,7 +192,7 @@ function SignOutButton({ relayUrl }: { relayUrl: string }) {
     setPending(true);
     setError(undefined);
     try {
-      await api.signOut(relayUrl);
+      await onSignOut();
       setOpen(false);
     } catch (failure) {
       setError(errorText(failure));
@@ -220,8 +220,13 @@ function SignOutButton({ relayUrl }: { relayUrl: string }) {
   );
 }
 
-function SignInPanel({ signIn, onStart, onCancel, onChange }: {
-  signIn: Exclude<SignIn, { stage: "closed" }>;
+function SignInPanel({
+  signIn,
+  onStart,
+  onCancel,
+  onChange,
+}: {
+  signIn: Exclude<SignInStage, { stage: "closed" }>;
   onStart: (relay: string) => void;
   onCancel: () => void;
   onChange: (relay: string) => void;
@@ -234,10 +239,14 @@ function SignInPanel({ signIn, onStart, onCancel, onChange }: {
         <div className="flex flex-col gap-1">
           <p className="text-sm font-medium">Approve this device on {relayHost(signIn.relay)}</p>
           <p className="text-sm text-muted-foreground">
-            {expired ? "This code expired. Start again for a new one." : "Your browser opened the approval page. Check that it shows this code, then approve."}
+            {expired
+              ? "This code expired. Start again for a new one."
+              : "Your browser opened the approval page. Check that it shows this code, then approve."}
           </p>
         </div>
-        <p className="selectable font-mono text-2xl leading-8 font-semibold tracking-[0.2em]" aria-label="Code to approve">{signIn.code}</p>
+        <p className="selectable font-mono text-2xl leading-8 font-semibold tracking-[0.2em]" aria-label="Code to approve">
+          {signIn.code}
+        </p>
         <div className="flex gap-2">
           {expired ? (
             <Button onClick={() => onStart(signIn.relay)}>Get a new code</Button>
@@ -273,12 +282,13 @@ function SignInPanel({ signIn, onStart, onCancel, onChange }: {
         <Button type="submit" loading={starting} disabled={!signIn.relay.trim()}>Continue</Button>
         <Button type="button" variant="secondary" onClick={onCancel}>Cancel</Button>
       </div>
-      {signIn.stage === "form" && signIn.error ? <p className="selectable text-sm text-danger-600 dark:text-danger-400">{signIn.error}</p> : null}
+      {signIn.stage === "form" && signIn.error ? (
+        <p className="selectable text-sm text-danger-600 dark:text-danger-400">{signIn.error}</p>
+      ) : null}
     </form>
   );
 }
 
-/** The current time, ticking each second while something counts down. */
 function useClock(ticking: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
