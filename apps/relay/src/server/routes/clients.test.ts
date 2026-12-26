@@ -2,13 +2,12 @@ import assert from "node:assert/strict";
 import Database from "better-sqlite3";
 import type { Hono } from "hono";
 import { test, vi } from "vitest";
+import { exampleClient } from "../constants.js";
 import type { RelayEnv } from "../http.js";
-import { exampleClient } from "@exterior/contract";
 import { openExteriorAuth, type ExteriorAuth } from "../identity/auth.js";
-import { createTestApp } from "../testing.js";
+import { createTestApp, sessionCookie, testSecret } from "../testing.js";
 
 const publicUrl = "http://127.0.0.1:8787";
-const secret = "test-secret-test-secret-test-secret";
 
 test("an app names itself by a metadata document, or by a client an account registered, never by registering anonymously", async () => {
   const { app } = await openRegistry();
@@ -219,7 +218,7 @@ test("an unexpected authorization failure shows browsers a page and API callers 
       assert.match(page, />Try again</);
       assert.doesNotMatch(page, /fixture authorization failure/);
     } else {
-      assert.deepEqual(await shown.json(), { message: "Exterior hit an error. Try again." });
+      assert.deepEqual(await shown.json(), { code: "server_error", message: "Exterior hit an error. Try again." });
     }
   }
   const failedPost = await app.request(`${publicUrl}/fixture-failure`, { method: "POST" });
@@ -317,7 +316,6 @@ test("a signed-in account registers, lists, revokes, and re-approves", async () 
   assert.equal(asked.status, 200);
 });
 
-/** Registers a public app for the signed-in account, as the dashboard does, and returns its client id. */
 async function registerApp(app: Hono<RelayEnv>, cookie: string, input: { clientName: string; redirectUris: string[]; logoUri?: string }): Promise<string> {
   const registered = await app.request(`${publicUrl}/api/clients/register`, {
     method: "POST",
@@ -328,7 +326,6 @@ async function registerApp(app: Hono<RelayEnv>, cookie: string, input: { clientN
   return ((await registered.json()) as { config: { clientId: string } }).config.clientId;
 }
 
-/** Authorizes the approval a consent page shows. */
 async function approveQuery(app: Hono<RelayEnv>, cookie: string, query: string): Promise<void> {
   const approved = await app.request(`${publicUrl}/consent`, {
     method: "POST",
@@ -364,7 +361,7 @@ async function authorizeLocation(app: Hono<RelayEnv>, cookie: string, clientId: 
 async function openRegistry(options: Pick<Parameters<typeof openExteriorAuth>[0], "fetchClientMetadataResource"> = {}) {
   const exterior: ExteriorAuth = await openExteriorAuth({
     database: new Database(":memory:"),
-    secret,
+    secret: testSecret,
     publicUrl,
     githubClientId: "github-client",
     githubClientSecret: "github-secret",
@@ -374,12 +371,5 @@ async function openRegistry(options: Pick<Parameters<typeof openExteriorAuth>[0]
   const user = await context.internalAdapter.createUser({ name: "Ada", email: "ada@example.test", emailVerified: true }, { method: "test" });
   const session = await context.internalAdapter.createSession(user.id);
   const { app } = await createTestApp(exterior);
-  return { app, exterior, cookie: await sessionCookie(session.token, secret) };
-}
-
-async function sessionCookie(token: string, secret: string): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const signature = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(token));
-  const encoded = btoa(String.fromCharCode(...new Uint8Array(signature)));
-  return `better-auth.session_token=${token}.${encoded}`;
+  return { app, exterior, cookie: sessionCookie(session.token) };
 }

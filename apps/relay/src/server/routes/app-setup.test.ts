@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { appSetupPath, appSetupResultPath, clientRegistryPath } from "@exterior/contract";
 import { test, vi } from "vitest";
+import { appSetupPath, appSetupResultPath, clientRegistryPath } from "../constants.js";
 import { openSignedInRelay, sessionCookie } from "../testing.js";
 
 const clientName = "Studio Dev";
@@ -36,15 +36,21 @@ test("an assistant registers a local app after account approval, polls for it, a
   assert.match(html.replace(/<!-- -->/g, ""), /Register Studio Dev with Exterior\?/);
   assert.match(html, /No access to your devices yet/);
   const decide = (token: string, decision = "register") => app.request(clientRegistryPath, {
-    method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ approval: token, decision }),
+    method: "POST",
+    headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ approval: token, decision }),
   });
   const token = approval(html);
-  const lostLogin = await app.request(clientRegistryPath, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ approval: token, decision: "register" }) });
+  const lostLogin = await app.request(clientRegistryPath, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ approval: token, decision: "register" }),
+  });
   assert.equal(lostLogin.status, 302);
   assert.equal(new URL(lostLogin.headers.get("location")!, "http://127.0.0.1:8787").searchParams.get("next"), setupUrl(setupId));
   const accepted = await Promise.all([decide(token), decide(token)]);
   for (const response of accepted) assert.equal(response.status, 200, await response.clone().text());
-  const result = await (await poll()).json() as { status: string; config: { relayUrl: string; clientId: string; redirectUri: string } };
+  const result = (await (await poll()).json()) as { status: string; config: { relayUrl: string; clientId: string; redirectUri: string } };
   assert.equal(result.status, "registered");
   assert.ok(result.config.clientId);
   assert.equal(result.config.relayUrl, "http://127.0.0.1:8787");
@@ -73,9 +79,11 @@ test("registration decisions are signed, bound to the account, expiring, and can
   const context = await exterior.auth.$context;
   const user = await context.internalAdapter.createUser({ name: "Grace", email: "grace@example.test", emailVerified: true }, { method: "test" });
   const session = await context.internalAdapter.createSession(user.id);
-  const otherCookie = await sessionCookie(session.token);
+  const otherCookie = sessionCookie(session.token);
   const decide = (requestToken: string, accountCookie = cookie, decision = "register") => app.request(clientRegistryPath, {
-    method: "POST", headers: { cookie: accountCookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ approval: requestToken, decision }),
+    method: "POST",
+    headers: { cookie: accountCookie, "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ approval: requestToken, decision }),
   });
   assert.equal((await decide(token, otherCookie)).status, 400);
   assert.equal((await decide(`x${token}`)).status, 400);

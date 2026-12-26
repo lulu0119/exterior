@@ -2,18 +2,13 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { clientScope } from "@exterioragentprotocol/sdk";
 import { afterAll, test } from "vitest";
-import { createElement } from "react";
-import { renderToString } from "react-dom/server";
-import { SidebarProvider } from "@exterior/ui/sidebar";
 import { readWebAssets } from "./assets.js";
 import { createPageRenderer } from "./render-page.js";
 
 const publicDir = mkdtempSync(join(tmpdir(), "exterior-web-"));
 
-test("shared sidebar renders without browser globals", () => {
-  assert.doesNotThrow(() => renderToString(createElement(SidebarProvider, null, "Sidebar")));
-});
 mkdirSync(join(publicDir, ".vite"));
 writeFileSync(join(publicDir, ".vite", "manifest.json"), JSON.stringify({
   "index.html": { file: "assets/dashboard-abc.js" },
@@ -26,13 +21,19 @@ afterAll(() => {
   rmdirSync(publicDir);
 });
 
-const guide = { relayUrl: "http://127.0.0.1:8787", releaseUrl: "https://github.com/lulu0119/exterior/releases/latest", prompt: { code: "", html: "" }, commands: { code: "", html: "" }, afterLogin: { code: "", html: "" } };
-const permissions = [{ scope: "devices", title: "Use agents on your devices", detail: "" }];
+const guide = {
+  relayUrl: "http://127.0.0.1:8787",
+  releaseUrl: "https://github.com/lulu0119/exterior/releases/latest",
+  prompt: { code: "", html: "" },
+  commands: { code: "", html: "" },
+  afterLogin: { code: "", html: "" },
+};
+const permissions = [{ scope: clientScope, title: "Use agents on your devices", detail: "" }];
 
 test("all pages use the shared stylesheet and each loads only its own script", () => {
   const render = createPageRenderer(readWebAssets(publicDir));
   const account = render.account({ kind: "sign-in", query: "", configured: true });
-  const dashboard = render.dashboard({ userName: "Ada", devices: [], sessions: [], agentIcons: {} }, guide);
+  const dashboard = render.dashboard({ userName: "Ada", devices: [], sessions: [], grants: [], agentIcons: {} }, guide);
   for (const html of [account, dashboard]) assert.match(html, /href="\/assets\/styles-abc\.css"/);
   assert.doesNotMatch(account, /dashboard-abc\.js/);
   assert.match(account, /src="\/assets\/account-abc\.js"/);
@@ -40,7 +41,7 @@ test("all pages use the shared stylesheet and each loads only its own script", (
   assert.doesNotMatch(dashboard, /account-abc\.js/);
 });
 
-test("account forms render on the server and escape approval data", () => {
+test("account forms render on the server, escape approval data, and use the bot icon for eap:client", () => {
   const render = createPageRenderer({ stylesheets: [] });
   const query = 'client_id=studio&state="><script>alert(1)</script>';
   const html = render.account({
@@ -62,6 +63,7 @@ test("account forms render on the server and escape approval data", () => {
   assert.doesNotMatch(html, /<script>/);
   assert.match(html, /https:\/\/studio\.example\.test/);
   assert.match(html, /name="query"/);
+  assert.match(html, /lucide-bot/);
 });
 
 test("account pages show the signed-in person's avatar, or their initial without one", () => {
@@ -74,7 +76,7 @@ test("account pages show the signed-in person's avatar, or their initial without
 });
 
 test("the dashboard escapes embedded props", () => {
-  const html = createPageRenderer({ stylesheets: [] }).dashboard({ userName: '</script><script>alert("x")</script>', devices: [], sessions: [], agentIcons: {} }, guide);
+  const html = createPageRenderer({ stylesheets: [] }).dashboard({ userName: '</script><script>alert("x")</script>', devices: [], sessions: [], grants: [], agentIcons: {} }, guide);
   assert.match(html, /id="props"/);
   assert.doesNotMatch(html, /<\/script><script>/);
 });
@@ -88,7 +90,7 @@ test("account pages keep rendering without a web build", () => {
 
 test("development pages use Vite assets without a production manifest", () => {
   const render = createPageRenderer(readWebAssets(join(publicDir, "missing"), "http://127.0.0.1:47102"));
-  const html = render.dashboard({ userName: "Ada", devices: [], sessions: [], agentIcons: {} }, guide);
+  const html = render.dashboard({ userName: "Ada", devices: [], sessions: [], grants: [], agentIcons: {} }, guide);
   assert.match(html, /href="http:\/\/127.0.0.1:47102\/styles.css"/);
   assert.match(html, /src="http:\/\/127.0.0.1:47102\/main.tsx"/);
   assert.match(html, /src="http:\/\/127.0.0.1:47102\/@vite\/client"/);

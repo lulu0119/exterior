@@ -1,11 +1,11 @@
 import { mkdirSync } from "node:fs";
+import { createRegistry } from "@exterioragentprotocol/sdk/relay";
 import { serve } from "@hono/node-server";
 import { Format, LogLevel, initLogger, useLogg } from "@guiiai/logg";
 import Database from "better-sqlite3";
-import { openExteriorAuth } from "./server/identity/auth.js";
 import { createRelayApp } from "./server/app.js";
-import { createRegistry } from "@exterioragentprotocol/sdk/relay";
 import { openDeviceStore } from "./server/devices/store.js";
+import { openExteriorAuth } from "./server/identity/auth.js";
 
 initLogger(LogLevel.Log, process.env.LOG_FORMAT === "json" ? Format.JSON : Format.Pretty);
 const log = useLogg("relay").useGlobalConfig();
@@ -23,6 +23,9 @@ if (!secret || secret.length < 32) {
 
 mkdirSync("data", { recursive: true });
 const database = new Database("data/relay.sqlite");
+database.pragma("journal_mode = WAL");
+database.pragma("busy_timeout = 5000");
+
 const exterior = await openExteriorAuth({
   database,
   secret,
@@ -32,7 +35,7 @@ const exterior = await openExteriorAuth({
 });
 const devices = openDeviceStore(database);
 const registry = createRegistry({ seen: (device) => devices.record(device) });
-const { app, injectWebSocket } = createRelayApp({
+const { app, websocket } = createRelayApp({
   registry,
   devices,
   exterior,
@@ -41,7 +44,41 @@ const { app, injectWebSocket } = createRelayApp({
 });
 
 const hostname = process.env.HOST ?? "127.0.0.1";
-const server = serve({ fetch: app.fetch, port, hostname }, (info) => {
-  log.withFields({ url: `http://${hostname}:${info.port}`, publicUrl }).log("Exterior listening");
-});
-injectWebSocket(server);
+const server = serve(
+  {
+    fetch: app.fetch,
+    port,
+    hostname,
+    websocket: { server: websocket },
+  },
+  (info) => {
+    log.withFields({ url: `http://${hostname}:${info.port}`, publicUrl }).log("Exterior listening");
+  },
+);
+
+let shuttingDown = false;
+
+function shutdown(signal: string): void {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  log.withFields({ signal }).log("Exterior shutting down");
+  for (const client of websocket.clients) client.close(1001, "shutting_down");
+  websocket.close();
+  const forceExit = setTimeout(() => {
+    try {
+      database.close();
+    } catch {}
+    process.exit(0);
+  }, 5_000);
+  forceExit.unref?.();
+  server.close(() => {
+    clearTimeout(forceExit);
+    try {
+      database.close();
+    } catch {}
+    process.exit(0);
+  });
+}
+
+process.once("SIGTERM", () => shutdown("SIGTERM"));
+process.once("SIGINT", () => shutdown("SIGINT"));

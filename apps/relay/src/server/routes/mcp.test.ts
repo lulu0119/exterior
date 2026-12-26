@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { serve } from "@hono/node-server";
+import { createServer } from "node:net";
 import { mcpSocketCloseCodes } from "@exterioragentprotocol/sdk";
 import { serveMcp, type ServedMcp } from "@exterioragentprotocol/sdk/client";
+import { serve } from "@hono/node-server";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -117,7 +118,7 @@ test("revoking the app closes the page's socket with revoked", async () => {
   }
 });
 
-test("a page's ticket opens one socket", async () => {
+test("a page's ticket opens one socket and rejects binary frames", async () => {
   const relay = await listen();
   const opened = await fetch(`${relay.url}/eap/v1/mcp-endpoints`, { method: "POST", headers: { authorization: `Bearer ${relay.userId}` } });
   assert.equal(opened.status, 201);
@@ -128,6 +129,10 @@ test("a page's ticket opens one socket", async () => {
     const second = new WebSocket(url);
     const [code] = (await once(second, "close")) as [number];
     assert.equal(code, mcpSocketCloseCodes.ticket_rejected);
+
+    const binaryClosed = once(page, "close");
+    page.send(Buffer.from([1, 2, 3]));
+    assert.equal(((await binaryClosed) as [number])[0], 1003);
   } finally {
     page.close();
     relay.close();
@@ -141,32 +146,39 @@ async function agent(served: ServedMcp): Promise<Client> {
   return client;
 }
 
-/**
- * A relay listening on a real port, with that port as its public address, so the page dials and the agent calls
- * the addresses the relay hands out. A page's bearer token is the account's user id.
- */
 async function listen() {
-  let fetchRelay: (request: Request) => Response | Promise<Response> = () => new Response(null, { status: 503 });
-  const { server, port } = await new Promise<{ server: ReturnType<typeof serve>; port: number }>((resolve) => {
-    const listening = serve({ fetch: (request) => fetchRelay(request), port: 0, hostname: "127.0.0.1" }, (info) => {
-      resolve({ server: listening, port: info.port });
-    });
-  });
+  const port = await freePort();
   const url = `http://127.0.0.1:${port}`;
   const readAccess: ReadAccess = async (request) => {
     const userId = /^Bearer (.+)$/.exec(request.headers.get("authorization") ?? "")?.[1];
     return userId ? { userId, clientId, scopes: ["eap:client"] } : undefined;
   };
   const relay = await openTestRelay({ publicUrl: url, readAccess });
-  fetchRelay = relay.app.fetch;
-  relay.injectWebSocket(server);
+  const server = await new Promise<ReturnType<typeof serve>>((resolve) => {
+    const listening = serve(
+      { fetch: relay.app.fetch, port, hostname: "127.0.0.1", websocket: { server: relay.websocket } },
+      () => resolve(listening),
+    );
+  });
   const context = await relay.exterior.auth.$context;
   const user = await context.internalAdapter.createUser({ name: "Ada", email: "ada@example.test", emailVerified: true }, { method: "test" });
   const session = await context.internalAdapter.createSession(user.id);
   return {
     url,
     userId: user.id,
-    cookie: await sessionCookie(session.token),
+    cookie: sessionCookie(session.token),
     close: () => server.close(),
   };
+}
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const address = probe.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      probe.close(() => resolve(port));
+    });
+  });
 }

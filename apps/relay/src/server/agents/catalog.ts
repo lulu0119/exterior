@@ -1,10 +1,9 @@
-import { acpRegistryUrl, isRecord, registryIconUrl } from "@exterior/contract";
-import { parseJson } from "@exterioragentprotocol/sdk";
+import { isRecord, parseJson } from "@exterioragentprotocol/sdk";
+import { acpRegistryUrl, registryIconUrl } from "../constants.js";
 
 const cacheMaxAgeMs = 60 * 60 * 1000;
 
 export type AgentCatalog = {
-  /** Icons by registry id. Empty when the registry cannot be read and nothing was cached. */
   icons(): Promise<ReadonlyMap<string, string>>;
 };
 
@@ -33,7 +32,6 @@ export function createAgentCatalog(input?: { fetchText?: () => Promise<string>; 
   };
 }
 
-/** The https icon each registry agent publishes, or undefined when the document cannot be read. */
 export function parseAgentIcons(text: string): ReadonlyMap<string, string> | undefined {
   const value = parseJson(text);
   if (!isRecord(value) || !Array.isArray(value.agents)) return undefined;

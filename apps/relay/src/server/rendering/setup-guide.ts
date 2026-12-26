@@ -1,26 +1,45 @@
-import type { DesktopDownload, SetupGuideData } from "../../shared/account-web.js";
+import type { DesktopDownload, HighlightedCode, SetupGuideData } from "../../shared/account-web.js";
 import { highlight } from "./highlight.js";
 
 const previewPackage = "https://pkg.pr.new/lulu0119/exterior@main";
 const runner = `npx --package=${previewPackage} -- exterior`;
-// The release workflow names its files without a version, so these always serve the newest release.
 const latestRelease = "https://github.com/lulu0119/exterior/releases/latest";
+const maxHighlightedEntries = 64;
 
-export function setupGuide(relayUrl: string, userAgent = ""): SetupGuideData {
-  return {
-    relayUrl,
-    download: desktopDownload(userAgent),
-    releaseUrl: latestRelease,
+type HighlightedGuide = {
+  prompt: HighlightedCode;
+  commands: HighlightedCode;
+  afterLogin: HighlightedCode;
+};
+
+const highlightedByRelayUrl = new Map<string, HighlightedGuide>();
+
+function readHighlightedGuide(relayUrl: string): HighlightedGuide {
+  const existing = highlightedByRelayUrl.get(relayUrl);
+  if (existing) return existing;
+  if (highlightedByRelayUrl.size >= maxHighlightedEntries) {
+    const oldest = highlightedByRelayUrl.keys().next().value;
+    if (oldest !== undefined) highlightedByRelayUrl.delete(oldest);
+  }
+  const built: HighlightedGuide = {
     prompt: highlight(agentPrompt(relayUrl), "markdown"),
     commands: highlight(shellSteps(relayUrl), "shellscript"),
     afterLogin: highlight(afterLogin(relayUrl), "shellscript"),
   };
+  highlightedByRelayUrl.set(relayUrl, built);
+  return built;
 }
 
-/**
- * The installer for the browser's own computer, the usual case for someone setting it up. macOS
- * ships for Apple silicon only, and Windows on Arm reports x64 and runs the x64 installer.
- */
+export function setupGuide(relayUrl: string, userAgent = ""): SetupGuideData {
+  const highlighted = readHighlightedGuide(relayUrl);
+  return {
+    relayUrl,
+    download: desktopDownload(userAgent),
+    releaseUrl: latestRelease,
+    ...highlighted,
+  };
+}
+
 export function desktopDownload(userAgent: string): DesktopDownload | undefined {
   const file = (name: string) => `${latestRelease}/download/${name}`;
   if (/Android|iPhone/.test(userAgent)) return undefined;
