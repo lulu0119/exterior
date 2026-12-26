@@ -1,7 +1,12 @@
 .git
 .auv
 .DS_Store
+.captures
+.agents
 **/.env
 **/node_modules
 **/dist
 **/data
+**/target
+crates
+apps/desktop

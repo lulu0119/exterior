@@ -1,9 +1,11 @@
+import { Button } from "@exterior/ui/button";
 import { ExteriorMark } from "@exterior/ui/exterior-mark";
 import { cn } from "cn";
-import { BotIcon, RadioTowerIcon, SettingsIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { BotIcon, RadioTowerIcon, SettingsIcon, XIcon } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
 import { AgentsSection } from "./agents-section";
 import { api } from "./api";
+import { DesktopProvider, useDesktopState } from "./desktop-store";
 import { RelaysSection } from "./relays-section";
 import { SettingsSection } from "./settings-section";
 
@@ -15,15 +17,20 @@ const sections = [
 
 type SectionId = (typeof sections)[number]["id"];
 
-// The real window hides the macOS title. The browser preview has no traffic lights to clear.
 const overlayTitleBar = "__TAURI_INTERNALS__" in window && /\bMac/.test(navigator.userAgent);
 
 export function App() {
+  return (
+    <DesktopProvider>
+      <AppShell />
+    </DesktopProvider>
+  );
+}
+
+function AppShell() {
   const [section, setSection] = useState<SectionId>("relays");
-  const [device, setDevice] = useState("");
-  useEffect(() => {
-    void api.deviceName().then(setDevice, () => undefined);
-  }, []);
+  const { deviceName, appError, dismissAppError } = useDesktopState();
+
   useEffect(() => {
     if (!overlayTitleBar) return;
     const onDown = (event: MouseEvent) => {
@@ -38,6 +45,7 @@ export function App() {
     document.addEventListener("mousedown", onDown, true);
     return () => document.removeEventListener("mousedown", onDown, true);
   }, []);
+
   const current = sections.find((item) => item.id === section) ?? sections[0];
 
   return (
@@ -48,7 +56,7 @@ export function App() {
           <ExteriorMark className="size-8" />
           <div className="min-w-0">
             <p className="truncate text-sm leading-5 font-semibold">Exterior</p>
-            {device ? <p className="truncate text-xs leading-4 text-muted-foreground">{device}</p> : null}
+            {deviceName ? <p className="truncate text-xs leading-4 text-muted-foreground">{deviceName}</p> : null}
           </div>
         </div>
         <nav aria-label="Sections" className="flex flex-col gap-1 px-3">
@@ -77,6 +85,14 @@ export function App() {
         <header data-tauri-drag-region className="flex h-12 shrink-0 items-center border-b border-border px-8">
           <h1 id="section-title" className="text-sm font-semibold">{current.label}</h1>
         </header>
+        {appError ? (
+          <div role="alert" className="flex items-center justify-between gap-3 border-b border-danger-200 bg-danger-50 px-4 py-2 text-sm text-danger-700 dark:border-danger-900 dark:bg-danger-950 dark:text-danger-300">
+            <span className="selectable min-w-0 flex-1">{appError}</span>
+            <Button size="icon" variant="ghost" aria-label="Dismiss error" onClick={dismissAppError}>
+              <XIcon className="size-4" />
+            </Button>
+          </div>
+        ) : null}
         <SectionPane open={section === "relays"}><RelaysSection /></SectionPane>
         <SectionPane open={section === "agents"}><AgentsSection /></SectionPane>
         <SectionPane open={section === "settings"}><SettingsSection /></SectionPane>
@@ -85,7 +101,6 @@ export function App() {
   );
 }
 
-/** Keeps a section mounted, so a sign-in in progress survives switching away and back. */
-function SectionPane({ open, children }: { open: boolean; children: React.ReactNode }) {
+function SectionPane({ open, children }: { open: boolean; children: ReactNode }) {
   return <div className={cn("min-h-0 flex-1 overflow-y-auto p-4", !open && "hidden")}>{children}</div>;
 }
