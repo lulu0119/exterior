@@ -1,3 +1,10 @@
+import { clientScope } from "@exterioragentprotocol/sdk";
+import { Alert, AlertDescription, AlertTitle } from "@exterior/ui/alert";
+import { Avatar, AvatarFallback, AvatarImage } from "@exterior/ui/avatar";
+import { buttonVariants } from "@exterior/ui/button";
+import { ExteriorMark } from "@exterior/ui/exterior-mark";
+import { OTPField } from "@exterior/ui/otp-field";
+import { Tabs, TabsList, TabsPanel, TabsTab } from "@exterior/ui/tabs";
 import { cn } from "cn";
 import {
   AppWindowIcon,
@@ -17,16 +24,11 @@ import type { ReactNode } from "react";
 import type { AccountPage as AccountPageData, AccountView, PermissionView } from "../../shared/account-web.js";
 import { AppIcon } from "../components/app-icon.js";
 import { CodeBlock } from "../components/code-block.js";
-import { ExteriorMark } from "@exterior/ui/exterior-mark";
 import { PendingForm, PendingScope, SubmitButton } from "../components/pending-form.js";
 import { Step } from "../components/step.js";
-import { Avatar, AvatarImage, AvatarFallback } from "@exterior/ui/avatar";
-import { Alert, AlertDescription, AlertTitle } from "@exterior/ui/alert";
-import { buttonVariants } from "@exterior/ui/button";
-import { OTPField } from "@exterior/ui/otp-field";
-import { Tabs, TabsList, TabsPanel, TabsTab } from "@exterior/ui/tabs";
 
 const userCodeGroups = [4, 4] as const;
+const deviceSteps = ["Enter code", "Check device", "Connected"] as const;
 
 export function accountPageTitle(page: AccountPageData): string {
   switch (page.kind) {
@@ -58,31 +60,6 @@ function AccountContent({ page }: { page: AccountPageData }) {
     case "app-registration": return <AppRegistration page={page} />;
     case "message": return <Message page={page} />;
   }
-}
-
-function Shell({ header, children, footer, wide, framed = true }: { header: ReactNode; children: ReactNode; footer?: ReactNode; wide?: boolean; framed?: boolean }) {
-  return (
-    <div className={cn("flex w-full flex-col items-center gap-8", wide ? "max-w-2xl" : "max-w-md")}>
-      <div className="flex flex-col items-center gap-4 text-center">{header}</div>
-      <div className={cn("flex w-full flex-col gap-6", framed && "sm:rounded-2xl sm:bg-card sm:p-8 sm:ring-1 sm:ring-border")}>{children}</div>
-      {footer ? <div className="text-center text-sm text-muted-foreground">{footer}</div> : null}
-    </div>
-  );
-}
-
-function SignedInAs({ account }: { account: AccountView }) {
-  if (!account.name) return null;
-  return (
-    <p className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
-      <Avatar className="inline-flex size-5 after:hidden">
-        {account.image && <AvatarImage keepMounted src={account.image} alt="" referrerPolicy="no-referrer" />}
-        <AvatarFallback className="text-[10px] font-semibold text-foreground">
-          {account.name.trim().charAt(0).toUpperCase() || "?"}
-        </AvatarFallback>
-      </Avatar>
-      Signed in as <span className="font-semibold text-foreground">{account.name}</span>
-    </p>
-  );
 }
 
 function SignIn({ page }: { page: Extract<AccountPageData, { kind: "sign-in" }> }) {
@@ -120,39 +97,41 @@ function SignIn({ page }: { page: Extract<AccountPageData, { kind: "sign-in" }> 
   );
 }
 
-function AppRegistration({ page }: { page: Extract<AccountPageData, { kind: "app-registration" }> }) {
+function Consent({ page }: { page: Extract<AccountPageData, { kind: "consent" }> }) {
+  const site = hostOf(page.origin) || "This app";
+  const name = page.clientName.trim();
   return (
     <Shell
       wide
       header={(
         <>
           <div className="flex items-center gap-3" aria-hidden>
-            <AppIcon label={page.clientName} className="size-14 rounded-xl bg-card text-xl ring-1 ring-border" />
+            <AppIcon label={name || site} logoUri={page.logoUri} className="size-14 rounded-xl bg-card text-xl ring-1 ring-border" />
             <span className="signal-line h-0.5 w-12 text-muted-foreground" aria-hidden />
             <ExteriorMark className="size-14" />
           </div>
-          <h1 className="max-w-lg font-display text-2xl font-bold text-balance">Register {page.clientName} with Exterior?</h1>
-          <span className="font-mono text-sm text-foreground">{originOf(page.redirectUri)}</span>
+          <h1 className="max-w-lg font-display text-2xl font-bold text-balance">
+            {name ? <>{name} wants to use agents on your devices</> : <>{site} wants to use agents on your devices</>}
+          </h1>
+          <span className="font-mono text-sm text-foreground">{page.origin || "Unknown address"}</span>
         </>
       )}
+      footer="You can revoke this app anytime from your Exterior dashboard."
     >
       <SignedInAs account={page.account} />
-      <Alert variant="warning">
-        <TriangleAlertIcon />
-        <AlertTitle>Only register an app your coding assistant just set up</AlertTitle>
-        <AlertDescription>
-          If someone else sent you this link, cancel. The app would be registered to your account under a name they chose.
-        </AlertDescription>
-      </Alert>
+      {page.local ? (
+        <Alert variant="warning">
+          <TriangleAlertIcon />
+          <AlertTitle>This app runs on your computer</AlertTitle>
+          <AlertDescription>
+            Any program on this computer can use <span className="font-mono">{page.origin}</span>, so the name proves nothing. Only continue if you just started this app yourself.
+          </AlertDescription>
+        </Alert>
+      ) : null}
       <section className="flex flex-col gap-3">
-        <h2 className="text-sm font-semibold">Registering gives this app</h2>
+        <h2 className="text-sm font-semibold">This app will be able to</h2>
         <ul className="flex flex-col gap-4">
-          <Point icon={<AppWindowIcon />} title="A client id on this relay">
-            Your coding assistant receives it and continues setting up the project. The id is public.
-          </Point>
-          <Point icon={<BotIcon />} title="No access to your devices yet">
-            The app asks to use agents on your devices when you sign in to it, and you decide then.
-          </Point>
+          {page.permissions.map((permission) => <Permission key={permission.scope} permission={permission} />)}
         </ul>
       </section>
       <details className="group rounded-lg text-sm">
@@ -160,19 +139,27 @@ function AppRegistration({ page }: { page: Extract<AccountPageData, { kind: "app
         <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-xs">
           <dt className="text-muted-foreground">Returns to</dt>
           <dd className="font-mono break-all">{page.redirectUri}</dd>
+          {page.clientUri ? (
+            <>
+              <dt className="text-muted-foreground">Homepage</dt>
+              <dd className="font-mono break-all">{page.clientUri}</dd>
+            </>
+          ) : null}
+          <dt className="text-muted-foreground">Client ID</dt>
+          <dd className="font-mono break-all">{page.clientId}</dd>
         </dl>
       </details>
       <PendingScope>
         <div className="grid grid-cols-2 gap-3">
-          <PendingForm method="post" action="/api/clients/register" className="flex flex-col">
-            <input type="hidden" name="approval" value={page.approval} />
-            <input type="hidden" name="decision" value="deny" />
-            <SubmitButton id="deny" variant="secondary" size="xl">Cancel</SubmitButton>
+          <PendingForm method="post" action="/consent" className="flex flex-col">
+            <input type="hidden" name="query" value={page.query} />
+            <input type="hidden" name="accept" value="no" />
+            <SubmitButton id="cancel" variant="secondary" size="xl">Cancel</SubmitButton>
           </PendingForm>
-          <PendingForm method="post" action="/api/clients/register" className="flex flex-col">
-            <input type="hidden" name="approval" value={page.approval} />
-            <input type="hidden" name="decision" value="register" />
-            <SubmitButton id="register" size="xl">Register app</SubmitButton>
+          <PendingForm method="post" action="/consent" className="flex flex-col">
+            <input type="hidden" name="query" value={page.query} />
+            <input type="hidden" name="accept" value="yes" />
+            <SubmitButton id="authorize" size="xl">Authorize</SubmitButton>
           </PendingForm>
         </div>
       </PendingScope>
@@ -322,41 +309,39 @@ function DeviceApproved({ page }: { page: Extract<AccountPageData, { kind: "devi
   );
 }
 
-function Consent({ page }: { page: Extract<AccountPageData, { kind: "consent" }> }) {
-  const site = hostOf(page.origin) || "This app";
-  const name = page.clientName.trim();
+function AppRegistration({ page }: { page: Extract<AccountPageData, { kind: "app-registration" }> }) {
   return (
     <Shell
       wide
       header={(
         <>
           <div className="flex items-center gap-3" aria-hidden>
-            <AppIcon label={name || site} logoUri={page.logoUri} className="size-14 rounded-xl bg-card text-xl ring-1 ring-border" />
+            <AppIcon label={page.clientName} className="size-14 rounded-xl bg-card text-xl ring-1 ring-border" />
             <span className="signal-line h-0.5 w-12 text-muted-foreground" aria-hidden />
             <ExteriorMark className="size-14" />
           </div>
-          <h1 className="max-w-lg font-display text-2xl font-bold text-balance">
-            {name ? <>{name} wants to use agents on your devices</> : <>{site} wants to use agents on your devices</>}
-          </h1>
-          <span className="font-mono text-sm text-foreground">{page.origin || "Unknown address"}</span>
+          <h1 className="max-w-lg font-display text-2xl font-bold text-balance">Register {page.clientName} with Exterior?</h1>
+          <span className="font-mono text-sm text-foreground">{originOf(page.redirectUri)}</span>
         </>
       )}
-      footer="You can revoke this app anytime from your Exterior dashboard."
     >
       <SignedInAs account={page.account} />
-      {page.local ? (
-        <Alert variant="warning">
-          <TriangleAlertIcon />
-          <AlertTitle>This app runs on your computer</AlertTitle>
-          <AlertDescription>
-            Any program on this computer can use <span className="font-mono">{page.origin}</span>, so the name proves nothing. Only continue if you just started this app yourself.
-          </AlertDescription>
-        </Alert>
-      ) : null}
+      <Alert variant="warning">
+        <TriangleAlertIcon />
+        <AlertTitle>Only register an app your coding assistant just set up</AlertTitle>
+        <AlertDescription>
+          If someone else sent you this link, cancel. The app would be registered to your account under a name they chose.
+        </AlertDescription>
+      </Alert>
       <section className="flex flex-col gap-3">
-        <h2 className="text-sm font-semibold">This app will be able to</h2>
+        <h2 className="text-sm font-semibold">Registering gives this app</h2>
         <ul className="flex flex-col gap-4">
-          {page.permissions.map((permission) => <Permission key={permission.scope} permission={permission} />)}
+          <Point icon={<AppWindowIcon />} title="A client id on this relay">
+            Your coding assistant receives it and continues setting up the project. The id is public.
+          </Point>
+          <Point icon={<BotIcon />} title="No access to your devices yet">
+            The app asks to use agents on your devices when you sign in to it, and you decide then.
+          </Point>
         </ul>
       </section>
       <details className="group rounded-lg text-sm">
@@ -364,27 +349,19 @@ function Consent({ page }: { page: Extract<AccountPageData, { kind: "consent" }>
         <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-xs">
           <dt className="text-muted-foreground">Returns to</dt>
           <dd className="font-mono break-all">{page.redirectUri}</dd>
-          {page.clientUri ? (
-            <>
-              <dt className="text-muted-foreground">Homepage</dt>
-              <dd className="font-mono break-all">{page.clientUri}</dd>
-            </>
-          ) : null}
-          <dt className="text-muted-foreground">Client ID</dt>
-          <dd className="font-mono break-all">{page.clientId}</dd>
         </dl>
       </details>
       <PendingScope>
         <div className="grid grid-cols-2 gap-3">
-          <PendingForm method="post" action="/consent" className="flex flex-col">
-            <input type="hidden" name="query" value={page.query} />
-            <input type="hidden" name="accept" value="no" />
-            <SubmitButton id="cancel" variant="secondary" size="xl">Cancel</SubmitButton>
+          <PendingForm method="post" action="/api/clients/register" className="flex flex-col">
+            <input type="hidden" name="approval" value={page.approval} />
+            <input type="hidden" name="decision" value="deny" />
+            <SubmitButton id="deny" variant="secondary" size="xl">Cancel</SubmitButton>
           </PendingForm>
-          <PendingForm method="post" action="/consent" className="flex flex-col">
-            <input type="hidden" name="query" value={page.query} />
-            <input type="hidden" name="accept" value="yes" />
-            <SubmitButton id="authorize" size="xl">Authorize</SubmitButton>
+          <PendingForm method="post" action="/api/clients/register" className="flex flex-col">
+            <input type="hidden" name="approval" value={page.approval} />
+            <input type="hidden" name="decision" value="register" />
+            <SubmitButton id="register" size="xl">Register app</SubmitButton>
           </PendingForm>
         </div>
       </PendingScope>
@@ -423,8 +400,39 @@ function Message({ page }: { page: Extract<AccountPageData, { kind: "message" }>
   );
 }
 
+function Shell({ header, children, footer, wide, framed = true }: {
+  header: ReactNode;
+  children: ReactNode;
+  footer?: ReactNode;
+  wide?: boolean;
+  framed?: boolean;
+}) {
+  return (
+    <div className={cn("flex w-full flex-col items-center gap-8", wide ? "max-w-2xl" : "max-w-md")}>
+      <div className="flex flex-col items-center gap-4 text-center">{header}</div>
+      <div className={cn("flex w-full flex-col gap-6", framed && "sm:rounded-2xl sm:bg-card sm:p-8 sm:ring-1 sm:ring-border")}>{children}</div>
+      {footer ? <div className="text-center text-sm text-muted-foreground">{footer}</div> : null}
+    </div>
+  );
+}
+
+function SignedInAs({ account }: { account: AccountView }) {
+  if (!account.name) return null;
+  return (
+    <p className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
+      <Avatar className="inline-flex size-5 after:hidden">
+        {account.image && <AvatarImage keepMounted src={account.image} alt="" referrerPolicy="no-referrer" />}
+        <AvatarFallback className="text-[10px] font-semibold text-foreground">
+          {account.name.trim().charAt(0).toUpperCase() || "?"}
+        </AvatarFallback>
+      </Avatar>
+      Signed in as <span className="font-semibold text-foreground">{account.name}</span>
+    </p>
+  );
+}
+
 function Permission({ permission }: { permission: PermissionView }) {
-  const icon = permission.scope === "devices" ? <BotIcon /> : permission.scope === "offline_access" ? <KeyRoundIcon /> : <UserIcon />;
+  const icon = permission.scope === clientScope ? <BotIcon /> : permission.scope === "offline_access" ? <KeyRoundIcon /> : <UserIcon />;
   return <Point icon={icon} title={permission.title}>{permission.detail}</Point>;
 }
 
@@ -449,6 +457,14 @@ function Allowance({ icon, children }: { icon: ReactNode; children: ReactNode })
   );
 }
 
+function StatusMark({ tone }: { tone: "success" | "neutral" }) {
+  const style = tone === "success"
+    ? "bg-success-500 text-white shadow-lg shadow-success-500/30"
+    : "bg-muted text-muted-foreground";
+  const icon = tone === "success" ? <CheckIcon strokeWidth={3} /> : <InfoIcon />;
+  return <span className={cn("flex size-14 items-center justify-center rounded-full [&_svg]:size-7", style)} aria-hidden>{icon}</span>;
+}
+
 function CodeDisplay({ code }: { code: string }) {
   const characters = normalizeCode(code).split("");
   return (
@@ -463,22 +479,10 @@ function CodeDisplay({ code }: { code: string }) {
   );
 }
 
-function StatusMark({ tone }: { tone: "success" | "neutral" }) {
-  const style = tone === "success"
-    ? "bg-success-500 text-white shadow-lg shadow-success-500/30"
-    : "bg-muted text-muted-foreground";
-  const icon = tone === "success" ? <CheckIcon strokeWidth={3} /> : <InfoIcon />;
-  return <span className={cn("flex size-14 items-center justify-center rounded-full [&_svg]:size-7", style)} aria-hidden>{icon}</span>;
-}
-
-const deviceSteps = ["Enter code", "Check device", "Connected"] as const;
-
-/** Where the person is in connecting a device: the code, then the check, then the result. */
 function DeviceSteps({ current }: { current: number }) {
   return (
     <ol className="flex items-center gap-2 text-xs font-medium" aria-label="Connecting a device">
       {deviceSteps.map((label, index) => {
-        // The last step is done once it is reached; the others once they are passed.
         const done = index < current || (index === current && index === deviceSteps.length - 1);
         return (
           <li key={label} className="flex items-center gap-2" aria-current={index === current ? "step" : undefined}>

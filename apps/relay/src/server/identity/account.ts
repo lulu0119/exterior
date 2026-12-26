@@ -1,6 +1,6 @@
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import type { AccountPage, AccountView, PermissionView } from "../../shared/account-web.js";
-import { setupGuide } from "../rendering/setup-guide.js";
+import type { SetupGuideRenderer } from "../rendering/setup-guide.js";
 import type { ExteriorAuth } from "./auth.js";
 import { isLoopbackRedirect } from "./clients.js";
 import { findClientMeta } from "./grants.js";
@@ -138,7 +138,13 @@ export async function readDevice(request: Request, exterior: ExteriorAuth, userC
   return { page: { kind: "device", userCode, account: accountView(account) }, status: 200 };
 }
 
-export async function decideDevice(request: Request, exterior: ExteriorAuth, userCode: string, approve: boolean): Promise<AccountResult> {
+export async function decideDevice(
+  request: Request,
+  exterior: ExteriorAuth,
+  userCode: string,
+  approve: boolean,
+  guide: SetupGuideRenderer,
+): Promise<AccountResult> {
   const account = await readAccount(request, exterior);
   if (!account) return { redirect: `/sign-in?next=${encodeURIComponent(`/device?user_code=${encodeURIComponent(userCode)}`)}` };
   if (!userCode) return { page: { kind: "device-code", account: accountView(account), problem: "Enter the code your device printed." }, status: 400 };
@@ -148,7 +154,7 @@ export async function decideDevice(request: Request, exterior: ExteriorAuth, use
   } catch (error) {
     return { page: { kind: "device-code", account: accountView(account), userCode, problem: described(error) }, status: 400 };
   }
-  if (approve) return { page: { kind: "device-approved", guide: setupGuide(exterior.publicUrl) }, status: 200 };
+  if (approve) return { page: { kind: "device-approved", guide: guide() }, status: 200 };
   return message("Device not connected", "The code was denied. The device stays signed out.", 200, "neutral");
 }
 

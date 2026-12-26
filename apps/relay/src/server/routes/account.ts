@@ -11,8 +11,15 @@ import {
   type AccountResult,
 } from "../identity/account.js";
 import type { PageRenderer } from "../rendering/render-page.js";
+import type { SetupGuideRenderer } from "../rendering/setup-guide.js";
 
-export function mountAccountPages(app: Hono<RelayEnv>, exterior: ExteriorAuth, configured: boolean, render: PageRenderer): void {
+export function mountAccountPages(
+  app: Hono<RelayEnv>,
+  exterior: ExteriorAuth,
+  configured: boolean,
+  render: PageRenderer,
+  guide: SetupGuideRenderer,
+): void {
   app.get("/sign-in", async (c) => respond(c, await readSignIn(c.req.raw, exterior, configured), render));
 
   app.post("/sign-in/github", async (c) => {
@@ -34,7 +41,7 @@ export function mountAccountPages(app: Hono<RelayEnv>, exterior: ExteriorAuth, c
   app.post("/device", async (c) => {
     const body = await c.req.parseBody();
     const userCode = typeof body.userCode === "string" ? body.userCode : "";
-    return respond(c, await decideDevice(c.req.raw, exterior, userCode, body.decision === "approve"), render);
+    return respond(c, await decideDevice(c.req.raw, exterior, userCode, body.decision === "approve", guide), render);
   });
 }
 
