@@ -1,9 +1,8 @@
 import { useRef, useState } from "react";
 import { FolderIcon, PlusIcon, FolderPlusIcon, LoaderCircleIcon, RefreshCwIcon } from "lucide-react";
-import { useAcpConnection, useAcpRuntimeExtras, useAcpThreadState } from "@hafbit/react-acp";
-import { hasAgentCapability } from "@hafbit/react-acp/core";
-import type { DirectoryAdapter } from "@/acp/directory-adapter";
+import { useAcpState } from "@/acp/use-acp-runtime";
 import { AddWorkspaceDialog } from "@/components/app/add-workspace-dialog";
+import type { ManagedConnection } from "@/components/app/connection-pane";
 import { RowMenu } from "@/components/app/row-menu";
 import {
   AlertDialog,
@@ -31,43 +30,31 @@ import {
 } from "@exterior/ui/sidebar";
 import { folderName, useWorkspaces } from "@/lib/workspaces";
 
-/** Working directories of one connection, each with its sessions. */
-export function WorkspaceTree({
-  deviceId,
-  agentName,
-  directories,
-  defaultDirectory,
-}: {
-  deviceId: string;
-  agentName: string;
-  directories: DirectoryAdapter;
-  defaultDirectory: string;
-}) {
-  const state = useAcpThreadState();
-  const extras = useAcpRuntimeExtras();
-  const connection = useAcpConnection();
+export function WorkspaceTree({ connection }: { connection: ManagedConnection }) {
+  const { acp, deviceId, agentName, workingDirectory: defaultDirectory } = connection;
+  const state = useAcpState(acp, (current) => current);
   const { workspaces: savedWorkspaces, add, remove } = useWorkspaces(deviceId, agentName);
   const [adding, setAdding] = useState(false);
   const [creatingDirectory, setCreatingDirectory] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const creatingRef = useRef(false);
-  const canDelete = hasAgentCapability(connection.capabilities, "delete");
-  const canList = hasAgentCapability(connection.capabilities, "list");
-  const sessionDirectories = state.sessionOrder.map((id) => state.sessions[id]?.info?.cwd ?? defaultDirectory);
+  const canDelete = state.capabilities?.sessionCapabilities?.delete != null;
+  const canList = state.capabilities?.sessionCapabilities?.list != null;
+  const sessionDirectories = state.sessions.map((session) => session.cwd);
   const workspaces = [...new Set([defaultDirectory, ...savedWorkspaces, ...sessionDirectories])];
 
-  const sessionIdsByDirectory = (directory: string) =>
-    state.sessionOrder.filter((id) => (state.sessions[id]?.info?.cwd ?? defaultDirectory) === directory);
+  const sessionsByDirectory = (directory: string) =>
+    state.sessions.filter((session) => session.cwd === directory);
 
   async function refreshSessions() {
     if (refreshing) return;
     setRefreshing(true);
     setError("");
     try {
-      await extras.refreshSessions();
-    } catch (error) {
-      setError(error instanceof Error ? error.message : "Could not refresh conversations. Try again.");
+      await acp.refreshSessions();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not refresh conversations. Try again.");
     } finally {
       setRefreshing(false);
     }
@@ -79,10 +66,9 @@ export function WorkspaceTree({
     setCreatingDirectory(directory);
     setError("");
     try {
-      await directories.createSessionIn(directory, extras.createSession);
-      if (canList) await refreshSessions();
-    } catch (error) {
-      setError(error instanceof Error ? error.message : "Could not start a conversation. Try again.");
+      await acp.createSession(directory);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not start a conversation. Try again.");
     } finally {
       creatingRef.current = false;
       setCreatingDirectory(null);
@@ -96,7 +82,7 @@ export function WorkspaceTree({
         <SidebarGroupAction
           title="Refresh conversations"
           className="right-9"
-          disabled={refreshing}
+          disabled={refreshing || state.status !== "ready"}
           onClick={() => void refreshSessions()}
         >
           <RefreshCwIcon />
@@ -127,7 +113,7 @@ export function WorkspaceTree({
                         size="icon-sm"
                         aria-label={`New conversation in ${folderName(directory)}`}
                         aria-busy={creatingDirectory === directory || undefined}
-                        disabled={creatingDirectory !== null || connection.status !== "ready"}
+                        disabled={creatingDirectory !== null || state.status !== "ready"}
                         onClick={() => void createSession(directory)}
                       />
                     }
@@ -151,14 +137,14 @@ export function WorkspaceTree({
                   )}
               </div>
               <SidebarMenuSub className="empty:hidden">
-                {sessionIdsByDirectory(directory).map((id) => (
+                {sessionsByDirectory(directory).map((session) => (
                   <SessionRow
-                    key={id}
-                    title={state.sessions[id]?.info?.title ?? "Untitled conversation"}
-                    active={id === state.activeSessionId}
+                    key={session.sessionId}
+                    title={session.title ?? "Untitled conversation"}
+                    active={session.sessionId === state.activeSessionId}
                     canDelete={canDelete}
-                    onSelect={() => void extras.selectSession(id)}
-                    onDelete={() => void extras.deleteSession(id)}
+                    onSelect={() => void acp.selectSession(session.sessionId)}
+                    onDelete={() => void acp.deleteSession(session.sessionId)}
                   />
                 ))}
               </SidebarMenuSub>
@@ -171,7 +157,7 @@ export function WorkspaceTree({
           </p>
         )}
       </SidebarGroupContent>
-      <AddWorkspaceDialog open={adding} onOpenChange={setAdding} suggestions={[]} onAdd={add} />
+      <AddWorkspaceDialog open={adding} onOpenChange={setAdding} onAdd={add} />
     </SidebarGroup>
   );
 }

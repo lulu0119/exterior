@@ -1,6 +1,5 @@
-import { useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 
-/** Paths the agent may use as a working directory must be absolute on this computer. */
 export function isAbsolutePath(value: string): boolean {
   return value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith("\\\\");
 }
@@ -33,7 +32,12 @@ function readStoredWorkspaces(key: string): string[] {
   }
 }
 
-/** Working directories the person added for one agent on one device, kept in this browser only. */
+function writeStoredWorkspaces(key: string, workspaces: readonly string[]): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(workspaces));
+  } catch {}
+}
+
 export function useWorkspaces(
   deviceId: string,
   agentName: string,
@@ -43,15 +47,40 @@ export function useWorkspaces(
   remove(path: string): void;
 } {
   const key = storageKey(deviceId, agentName);
-  const [workspaces, setWorkspaces] = useState(() => readStoredWorkspaces(key));
+  const [state, setState] = useState(() => ({
+    key,
+    workspaces: readStoredWorkspaces(key),
+  }));
 
-  useEffect(() => {
-    window.localStorage.setItem(key, JSON.stringify(workspaces));
-  }, [key, workspaces]);
+  if (state.key !== key) {
+    setState({ key, workspaces: readStoredWorkspaces(key) });
+  }
 
-  return {
-    workspaces,
-    add: (path) => setWorkspaces((current) => addWorkspace(current, path)),
-    remove: (path) => setWorkspaces((current) => removeWorkspace(current, path)),
-  };
+  const workspaces = state.key === key ? state.workspaces : readStoredWorkspaces(key);
+
+  const add = useCallback(
+    (path: string) => {
+      setState((current) => {
+        const base = current.key === key ? current.workspaces : readStoredWorkspaces(key);
+        const next = addWorkspace(base, path);
+        writeStoredWorkspaces(key, next);
+        return { key, workspaces: next };
+      });
+    },
+    [key],
+  );
+
+  const remove = useCallback(
+    (path: string) => {
+      setState((current) => {
+        const base = current.key === key ? current.workspaces : readStoredWorkspaces(key);
+        const next = removeWorkspace(base, path);
+        writeStoredWorkspaces(key, next);
+        return { key, workspaces: next };
+      });
+    },
+    [key],
+  );
+
+  return { workspaces, add, remove };
 }

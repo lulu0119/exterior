@@ -55,8 +55,6 @@ export type {
   ModelSelectorEffortProps,
 } from "./model-selector";
 
-/** Registers the selection with assistant-ui's ModelContext system. The
- * context's effort is already resolved against the selected model. */
 function ModelSelectorModelContext() {
   const { value, effort } = useModelSelectorContext();
   const api = useAui();
@@ -79,6 +77,7 @@ function ModelSelectorModelContext() {
 
 const ModelSelectorImpl = ({
   searchable,
+  disabled,
   variant,
   size,
   align,
@@ -92,6 +91,7 @@ const ModelSelectorImpl = ({
       <ModelSelectorTrigger
         variant={variant}
         size={size}
+        disabled={disabled}
         className={className}
       />
       <ModelSelectorContent
