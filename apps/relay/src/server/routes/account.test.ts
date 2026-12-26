@@ -1,17 +1,26 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { exteriorDeviceClient } from "@exterior/contract";
-import { clientScope, deviceCloseCodes, devicesPath, deviceScope, deviceSocketPath, relayWebSocketUrl } from "@exterioragentprotocol/sdk";
-import { beginDeviceAuthorization, deviceIdOf, dpopProof, generateDeviceKey, pollDeviceAuthorization, refreshAccessToken, RefreshTokenRejectedError, type DeviceKey } from "@exterioragentprotocol/sdk/device";
-import { WebSocket } from "ws";
-import Database from "better-sqlite3";
 import { createServer } from "node:net";
+import { clientScope, deviceCloseCodes, deviceScope, deviceSocketPath, devicesPath, relayWebSocketUrl } from "@exterioragentprotocol/sdk";
+import {
+  beginDeviceAuthorization,
+  deviceIdOf,
+  dpopProof,
+  generateDeviceKey,
+  pollDeviceAuthorization,
+  refreshAccessToken,
+  RefreshTokenRejectedError,
+  type DeviceKey,
+} from "@exterioragentprotocol/sdk/device";
 import { serve } from "@hono/node-server";
+import Database from "better-sqlite3";
 import { onTestFinished, test, vi } from "vitest";
+import { WebSocket } from "ws";
 import type { DashboardData } from "../../shared/account-web.js";
+import { exteriorDeviceClient } from "../constants.js";
 import { openExteriorAuth } from "../identity/auth.js";
 import { registerClient } from "../identity/clients.js";
-import { createTestApp } from "../testing.js";
+import { createTestApp, sessionCookie, testSecret } from "../testing.js";
 
 test("github sign-in sends the state cookie the callback checks", async () => {
   const tokenExchange = vi.spyOn(globalThis, "fetch").mockResolvedValue(
@@ -21,7 +30,7 @@ test("github sign-in sends the state cookie the callback checks", async () => {
   const publicUrl = "http://127.0.0.1:8787";
   const exterior = await openExteriorAuth({
     database: new Database(":memory:"),
-    secret: "test-secret-test-secret-test-secret",
+    secret: testSecret,
     publicUrl,
     githubClientId: "github-client",
     githubClientSecret: "github-secret",
@@ -50,10 +59,9 @@ test("github sign-in sends the state cookie the callback checks", async () => {
 test("approving a web app redirects back with an authorization code", async () => {
   const publicUrl = "http://127.0.0.1:8787";
   const redirectUri = "http://127.0.0.1:47100/oauth/callback";
-  const secret = "test-secret-test-secret-test-secret";
   const exterior = await openExteriorAuth({
     database: new Database(":memory:"),
-    secret,
+    secret: testSecret,
     publicUrl,
     githubClientId: "github-client",
     githubClientSecret: "github-secret",
@@ -66,7 +74,7 @@ test("approving a web app redirects back with an authorization code", async () =
     confidential: false,
   });
   const session = await context.internalAdapter.createSession(user.id);
-  const cookie = await sessionCookie(session.token, secret);
+  const cookie = sessionCookie(session.token);
   const { app } = await createTestApp(exterior);
 
   const authorize = new URL("/api/auth/oauth2/authorize", publicUrl);
@@ -95,14 +103,12 @@ test("approving a web app redirects back with an authorization code", async () =
   assert.equal(typeof back.searchParams.get("code"), "string");
 });
 
-// Served on a real port: the device signs in through the SDK, which discovers the relay and fetches its JWKS.
 test("a device can connect and be removed in an account with more than 100 refresh tokens", async () => {
   const port = await freePort();
   const publicUrl = `http://127.0.0.1:${port}`;
-  const secret = "test-secret-test-secret-test-secret";
   const exterior = await openExteriorAuth({
     database: new Database(":memory:"),
-    secret,
+    secret: testSecret,
     publicUrl,
     githubClientId: "github-client",
     githubClientSecret: "github-secret",
@@ -110,15 +116,13 @@ test("a device can connect and be removed in an account with more than 100 refre
   const context = await exterior.auth.$context;
   const user = await context.internalAdapter.createUser({ name: "Ada", email: "ada@example.test", emailVerified: true }, { method: "test" });
   const session = await context.internalAdapter.createSession(user.id);
-  const cookie = await sessionCookie(session.token, secret);
-  const { app, injectWebSocket } = await createTestApp(exterior);
-  const server = serve({ fetch: app.fetch, port, hostname: "127.0.0.1" });
-  injectWebSocket(server);
+  const cookie = sessionCookie(session.token);
+  const { app, websocket } = await createTestApp(exterior);
+  const server = serve({ fetch: app.fetch, port, hostname: "127.0.0.1", websocket: { server: websocket } });
   onTestFinished(() => {
     server.close();
   });
 
-  // Exterior's device software is a metadata document the relay knows; the device itself is a key.
   const approveDevice = async (accountCookie: string) => {
     const pending = await beginDeviceAuthorization({ relayUrl: publicUrl, clientId: exteriorDeviceClient.client_id });
     assert.equal((await app.request(`${publicUrl}/device?user_code=${pending.userCode}`, { headers: { cookie: accountCookie } })).status, 200);
@@ -155,7 +159,7 @@ test("a device can connect and be removed in an account with more than 100 refre
   const deviceId = await deviceIdOf(key);
   const otherAccount = await context.internalAdapter.createUser({ name: "Grace", email: "grace@example.test", emailVerified: true }, { method: "test" });
   const otherSession = await context.internalAdapter.createSession(otherAccount.id);
-  const otherAccountCookie = await sessionCookie(otherSession.token, secret);
+  const otherAccountCookie = sessionCookie(otherSession.token);
   const [otherDevicePending, otherAccountPending] = await Promise.all([approveDevice(cookie), approveDevice(otherAccountCookie)]);
   const [tokens, otherTokens, otherAccountTokens] = await Promise.all([
     pollDeviceAuthorization(pending, key),
@@ -165,14 +169,18 @@ test("a device can connect and be removed in an account with more than 100 refre
   assert.ok(tokens.refreshToken);
   assert.ok(otherAccountTokens.refreshToken);
 
-  // The token is bound to the key: without a proof it opens nothing.
   const bare = new WebSocket(relayWebSocketUrl(publicUrl, deviceSocketPath), { headers: { authorization: `Bearer ${tokens.accessToken}` } });
   const [, refused] = (await once(bare, "unexpected-response")) as [unknown, { statusCode: number }];
   assert.equal(refused.statusCode, 401);
+  const replayableProof = await dpopProof(key, "GET", `${publicUrl}${devicesPath}`, tokens.accessToken);
   const asClient = await app.request(`${publicUrl}${devicesPath}`, {
-    headers: { authorization: `DPoP ${tokens.accessToken}`, dpop: await dpopProof(key, "GET", `${publicUrl}${devicesPath}`, tokens.accessToken) },
+    headers: { authorization: `DPoP ${tokens.accessToken}`, dpop: replayableProof },
   });
   assert.equal(asClient.status, 403);
+  const replayed = await app.request(`${publicUrl}${devicesPath}`, {
+    headers: { authorization: `DPoP ${tokens.accessToken}`, dpop: replayableProof },
+  });
+  assert.equal(replayed.status, 401);
 
   const connect = async (deviceKey: DeviceKey, accessToken: string, hostname: string) => {
     const url = relayWebSocketUrl(publicUrl, deviceSocketPath);
@@ -191,7 +199,6 @@ test("a device can connect and be removed in an account with more than 100 refre
   await waitFor(async () => (await listedDevices()).length === 1);
   assert.deepEqual(await listedDevices(), [{ id: deviceId, hostname: "studio", online: true }]);
 
-  // Removing the device closes its socket, and the access token it still holds no longer opens one.
   const closed = once(control, "close");
   const removed = await app.request(`${publicUrl}/api/devices/remove`, {
     method: "POST",
@@ -215,18 +222,14 @@ test("a device can connect and be removed in an account with more than 100 refre
   await connect(otherKey, otherTokens.accessToken, "other-device");
   await waitFor(async () => (await listedDevices()).length === 1);
   assert.deepEqual(await listedDevices(), [{ id: otherDeviceId, hostname: "other-device", online: true }]);
-  // The device polls at the interval the provider names, five seconds.
 }, 20_000);
 
-// A proxy ends TLS and forwards plain HTTP: the container sees an http:// address while discovery
-// and DPoP proofs name the public https:// origin (RFC 9449 §4.2).
 test("a device signs in through a proxy's plain-HTTP address with proofs naming the public origin", async () => {
   const publicUrl = "https://relay.example.test";
   const containerUrl = "http://10.0.0.9:8787";
-  const secret = "test-secret-test-secret-test-secret";
   const exterior = await openExteriorAuth({
     database: new Database(":memory:"),
-    secret,
+    secret: testSecret,
     publicUrl,
     githubClientId: "github-client",
     githubClientSecret: "github-secret",
@@ -234,8 +237,7 @@ test("a device signs in through a proxy's plain-HTTP address with proofs naming 
   const context = await exterior.auth.$context;
   const user = await context.internalAdapter.createUser({ name: "Ada", email: "ada@example.test", emailVerified: true }, { method: "test" });
   const session = await context.internalAdapter.createSession(user.id);
-  // An https relay serves its session cookie under the `__Secure-` prefix.
-  const cookie = await sessionCookie(session.token, secret, true);
+  const cookie = sessionCookie(session.token, testSecret, true);
   const { app } = await createTestApp(exterior);
 
   const key = await generateDeviceKey();
@@ -274,7 +276,7 @@ test("one OAuth client holds one role: device software never signs in through a 
   const publicUrl = "http://127.0.0.1:8787";
   const exterior = await openExteriorAuth({
     database: new Database(":memory:"),
-    secret: "test-secret-test-secret-test-secret",
+    secret: testSecret,
     publicUrl,
     githubClientId: "github-client",
     githubClientSecret: "github-secret",
@@ -283,12 +285,14 @@ test("one OAuth client holds one role: device software never signs in through a 
   const context = await exterior.auth.$context;
   const user = await context.internalAdapter.createUser({ name: "Ada", email: "ada@example.test", emailVerified: true }, { method: "test" });
   const webApp = await registerClient(exterior, user.id, { clientName: "Studio", redirectUris: ["http://127.0.0.1:5173/callback"], confidential: false });
+
   const webAppCode = await app.request(`${publicUrl}/api/auth/device/code`, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ client_id: webApp.clientId, scope: deviceScope, resource: publicUrl }),
   });
   assert.equal(((await webAppCode.json()) as { error: string }).error, "unauthorized_client");
+
   const code = await app.request(`${publicUrl}/api/auth/device/code`, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -296,6 +300,7 @@ test("one OAuth client holds one role: device software never signs in through a 
   });
   assert.equal(code.status, 400);
   assert.equal(((await code.json()) as { error: string }).error, "invalid_scope");
+
   const authorize = new URL("/api/auth/oauth2/authorize", publicUrl);
   authorize.searchParams.set("client_id", "any");
   authorize.searchParams.set("scope", deviceScope);
@@ -304,10 +309,9 @@ test("one OAuth client holds one role: device software never signs in through a 
 
 test("an expired approval link offers to start again instead of failing", async () => {
   const publicUrl = "http://127.0.0.1:8787";
-  const secret = "test-secret-test-secret-test-secret";
   const exterior = await openExteriorAuth({
     database: new Database(":memory:"),
-    secret,
+    secret: testSecret,
     publicUrl,
     githubClientId: "github-client",
     githubClientSecret: "github-secret",
@@ -315,7 +319,7 @@ test("an expired approval link offers to start again instead of failing", async 
   const context = await exterior.auth.$context;
   const user = await context.internalAdapter.createUser({ name: "Ada", email: "ada@example.test", emailVerified: true }, { method: "test" });
   const session = await context.internalAdapter.createSession(user.id);
-  const cookie = await sessionCookie(session.token, secret);
+  const cookie = sessionCookie(session.token);
   const { app } = await createTestApp(exterior);
   const query = "client_id=studio&redirect_uri=https%3A%2F%2Fstudio.example.test%2Fcallback&state=s&exp=1&ba_iat=1&ba_param=state&sig=stale";
 
@@ -337,10 +341,9 @@ test("an expired approval link offers to start again instead of failing", async 
 
 test("a wrong device code keeps the person on the code form with the reason", async () => {
   const publicUrl = "http://127.0.0.1:8787";
-  const secret = "test-secret-test-secret-test-secret";
   const exterior = await openExteriorAuth({
     database: new Database(":memory:"),
-    secret,
+    secret: testSecret,
     publicUrl,
     githubClientId: "github-client",
     githubClientSecret: "github-secret",
@@ -348,7 +351,7 @@ test("a wrong device code keeps the person on the code form with the reason", as
   const context = await exterior.auth.$context;
   const user = await context.internalAdapter.createUser({ name: "Ada", email: "ada@example.test", emailVerified: true }, { method: "test" });
   const session = await context.internalAdapter.createSession(user.id);
-  const cookie = await sessionCookie(session.token, secret);
+  const cookie = sessionCookie(session.token);
   const { app } = await createTestApp(exterior);
 
   const page = await app.request(`${publicUrl}/device?user_code=WXYZ-2345`, { headers: { cookie } });
@@ -358,13 +361,6 @@ test("a wrong device code keeps the person on the code form with the reason", as
   assert.match(text, /role="alert"/);
   assert.match(text, /sign in again there for a new one/);
 });
-
-async function sessionCookie(token: string, secret: string, secure = false): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const signature = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(token));
-  const encoded = btoa(String.fromCharCode(...new Uint8Array(signature)));
-  return `${secure ? "__Secure-" : ""}better-auth.session_token=${token}.${encoded}`;
-}
 
 async function waitFor(condition: () => Promise<boolean>): Promise<void> {
   for (let tries = 0; tries < 100 && !(await condition()); tries += 1) await new Promise((resolve) => setTimeout(resolve, 20));

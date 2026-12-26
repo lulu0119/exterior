@@ -1,27 +1,37 @@
+import { AgentIcon } from "@exterior/ui/agent-icon";
+import { Alert, AlertDescription } from "@exterior/ui/alert";
+import { Button } from "@exterior/ui/button";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@exterior/ui/empty";
+import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from "@exterior/ui/item";
+import { SectionHeading } from "@exterior/ui/section-heading";
+import { Skeleton } from "@exterior/ui/skeleton";
 import { AppWindowIcon, CircleAlertIcon } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { DeviceView, GrantedApp, LiveSessionInfo } from "../../shared/account-web.js";
-import { AgentIcon } from "@exterior/ui/agent-icon";
+import { redirectToSignIn } from "../session.js";
 import { AppIcon } from "./app-icon.js";
 import { RegisterAppDialog } from "./register-app-dialog.js";
-import { Alert, AlertDescription } from "@exterior/ui/alert";
-import { Button } from "@exterior/ui/button";
-import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from "@exterior/ui/item";
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@exterior/ui/empty";
-import { Skeleton } from "@exterior/ui/skeleton";
-import { SectionHeading } from "@exterior/ui/section-heading";
 
 type Loaded = { state: "loading" } | { state: "error" } | { state: "ready"; apps: GrantedApp[] };
 
 export type Grants = { loaded: Loaded; load: () => Promise<void>; retry: () => void };
 
-/** The account's authorized apps. The dashboard loads them once: this section lists them, devices name the app using an agent. */
-export function useGrants(): Grants {
-  const [loaded, setLoaded] = useState<Loaded>({ state: "loading" });
+export function useGrants(initialApps?: GrantedApp[]): Grants {
+  const [loaded, setLoaded] = useState<Loaded>(() =>
+    initialApps ? { state: "ready", apps: initialApps } : { state: "loading" },
+  );
+
+  useEffect(() => {
+    if (initialApps) setLoaded({ state: "ready", apps: initialApps });
+  }, [initialApps]);
 
   const load = useCallback(async () => {
     try {
       const response = await fetch("/api/grants", { headers: { accept: "application/json" }, signal: AbortSignal.timeout(10_000) });
+      if (response.status === 401) {
+        redirectToSignIn("/");
+        return;
+      }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const body = (await response.json()) as { apps: GrantedApp[] };
       setLoaded({ state: "ready", apps: body.apps });
@@ -31,8 +41,8 @@ export function useGrants(): Grants {
   }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (!initialApps) void load();
+  }, [initialApps, load]);
 
   return { loaded, load, retry: () => { setLoaded({ state: "loading" }); void load(); } };
 }
@@ -57,6 +67,10 @@ export function GrantsSection({ grants, devices, sessions, agentIcons }: {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ clientId: app.clientId }),
       });
+      if (response.status === 401) {
+        redirectToSignIn("/");
+        return;
+      }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       await load();
     } catch {
@@ -137,7 +151,6 @@ export function GrantsSection({ grants, devices, sessions, agentIcons }: {
   );
 }
 
-/** The agents an app has open right now, each with the device it runs on. */
 function InUse({ sessions, hostnames, agentIcons }: { sessions: LiveSessionInfo[]; hostnames: Map<string, string>; agentIcons: Record<string, string> }) {
   if (sessions.length === 0) return null;
   return (

@@ -1,7 +1,7 @@
 import { parseJson } from "@exterioragentprotocol/sdk";
+import type { GrantedApp } from "../../shared/account-web.js";
 import type { ExteriorAuth } from "./auth.js";
 import type { Account } from "./session.js";
-import type { GrantedApp } from "../../shared/account-web.js";
 
 export type ClientMeta = {
   clientId: string;
@@ -68,10 +68,6 @@ export async function findClientMeta(exterior: ExteriorAuth, clientId: string): 
   };
 }
 
-/**
- * A logo the pages may show: the browser loads it from the app, so only an https address, one on
- * this computer, or an inline image.
- */
 function displayableLogo(uri: string | null | undefined): string | undefined {
   if (!uri) return undefined;
   if (/^data:image\/[a-z+.-]+[;,]/i.test(uri)) return uri;
@@ -85,7 +81,6 @@ function displayableLogo(uri: string | null | undefined): string | undefined {
   }
 }
 
-/** Where the app's approvals return, which is the part of an app the relay can vouch for. */
 function firstRedirectOrigin(redirectUris: string[] | string | null | undefined): string | undefined {
   try {
     const list: unknown = typeof redirectUris === "string" ? parseJson(redirectUris) : redirectUris;
@@ -95,7 +90,6 @@ function firstRedirectOrigin(redirectUris: string[] | string | null | undefined)
   }
 }
 
-/** Whether the account approved the client. An approval grants every device of the account. */
 export async function hasGrant(exterior: ExteriorAuth, userId: string, clientId: string): Promise<boolean> {
   const context = await exterior.auth.$context;
   const consents = await context.adapter.findMany<StoredConsent>({

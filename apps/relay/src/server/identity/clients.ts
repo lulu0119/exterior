@@ -42,7 +42,7 @@ export function parseClientRegistration(body: unknown): RegistrationParse {
   if (logoUri && redirectProblem(logoUri)) errors.push("The logo must be an https address, or http on this computer.");
   if (clientUri && !isHttpsUrl(clientUri)) errors.push("The homepage must be an https address.");
   if (typeof confidential !== "boolean") errors.push("Say whether the client keeps a secret.");
-  if (errors.length > 0) return { ok: false, errors };
+  if (errors.length > 0 || typeof confidential !== "boolean") return { ok: false, errors };
   return {
     ok: true,
     value: {
@@ -50,7 +50,7 @@ export function parseClientRegistration(body: unknown): RegistrationParse {
       redirectUris,
       logoUri,
       clientUri,
-      confidential: confidential as boolean,
+      confidential,
     },
   };
 }
@@ -69,11 +69,6 @@ function redirectProblem(uri: string): string | undefined {
   return `Redirect ${uri} must be https, or http on this computer.`;
 }
 
-/**
- * Applies the relay's policy to a request bound for the OAuth provider, which otherwise handles it
- * as the standard says. One OAuth client holds one EAP role: a client signs in with the authorization
- * code flow for `eap:client`, and a device with the device authorization grant for `eap:device`.
- */
 export async function guardAuthRequest(exterior: ExteriorAuth, request: Request): Promise<Request | Response> {
   const path = new URL(request.url).pathname;
   if (request.method === "GET" && path.endsWith("/oauth2/authorize")) {
@@ -85,7 +80,6 @@ export async function guardAuthRequest(exterior: ExteriorAuth, request: Request)
     const params = new URLSearchParams(await request.clone().text());
     const scopes = scopeList(params.get("scope"));
     if (!scopes.includes(deviceScope) || scopes.includes(clientScope)) return invalidScope(`A device signs in for ${deviceScope}.`);
-    // A client that can also sign in through a browser, such as one named by a metadata document, is not a device.
     if (await signsInThroughBrowser(exterior, params.get("client_id") ?? "")) return oauthError("unauthorized_client", "This client is not a device.");
     return request;
   }
@@ -94,7 +88,10 @@ export async function guardAuthRequest(exterior: ExteriorAuth, request: Request)
 
 async function signsInThroughBrowser(exterior: ExteriorAuth, clientId: string): Promise<boolean> {
   const context = await exterior.auth.$context;
-  const row = await context.adapter.findOne<{ clientId: string; grantTypes?: string[] | string | null }>({ model: "oauthClient", where: [{ field: "clientId", value: clientId }] });
+  const row = await context.adapter.findOne<{ clientId: string; grantTypes?: string[] | string | null }>({
+    model: "oauthClient",
+    where: [{ field: "clientId", value: clientId }],
+  });
   const grantTypes = row?.grantTypes;
   return Array.isArray(grantTypes) ? grantTypes.includes("authorization_code") : (grantTypes ?? "").includes("authorization_code");
 }
@@ -107,18 +104,13 @@ function invalidScope(description: string): Response {
   return oauthError("invalid_scope", description);
 }
 
-// Built with `new Response`: the Node server swaps in its own Response class, and the static `json` would make an
-// instance of the original, which fails the caller's `instanceof Response`.
 function oauthError(error: string, description: string): Response {
-  return new Response(JSON.stringify({ error, error_description: description }), { status: 400, headers: { "content-type": "application/json" } });
+  return new Response(JSON.stringify({ error, error_description: description }), {
+    status: 400,
+    headers: { "content-type": "application/json" },
+  });
 }
 
-/**
- * A redirect to this computer does not prove which program asks: any process here can listen on
- * that port. So the provider must ask the person every time, even for an app they approved before
- * (OAuth 2.1 §7.3). The authorization request gains `prompt=consent`; `prompt=none` is dropped,
- * since the provider would otherwise answer it from the remembered approval.
- */
 function askConsentForLoopback(request: Request): Request {
   const url = new URL(request.url);
   if (!isLoopbackRedirect(url.searchParams.get("redirect_uri") ?? "")) return request;
@@ -165,7 +157,6 @@ function validateClientName(clientName: string): string | undefined {
 
 const registrations = new WeakMap<ExteriorAuth, Promise<unknown>>();
 
-/** A public client the account already registered with the same details is returned again, not duplicated. */
 export async function registerClient(exterior: ExteriorAuth, ownerUserId: string, input: ClientRegistration): Promise<RegisteredClient> {
   const previous = registrations.get(exterior) ?? Promise.resolve();
   const pending = previous.catch(() => undefined).then(() => createClient(exterior, ownerUserId, input));
