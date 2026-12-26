@@ -8,6 +8,9 @@ const root = fileURLToPath(new URL("./src/web", import.meta.url));
 export default defineConfig({
   root,
   plugins: [react(), tailwindcss()],
+  resolve: {
+    dedupe: ["react", "react-dom"],
+  },
   build: {
     outDir: "../../dist/public",
     emptyOutDir: true,

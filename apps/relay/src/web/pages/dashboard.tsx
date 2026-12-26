@@ -3,7 +3,7 @@ import { ChevronDownIcon, CircleAlertIcon, KeyRoundIcon, LaptopIcon, PlusIcon, T
 import { useCallback, useEffect, useState } from "react";
 import type { DashboardData, DeviceView, GrantedApp, LiveSessionInfo, SetupGuideData } from "../../shared/account-web.js";
 import { AgentIcon } from "@exterior/ui/agent-icon";
-import { DeviceIcon, platformName } from "@exterior/ui/device-icon";
+import { DeviceIcon, platformName } from "../components/device-icon.js";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@exterior/ui/empty";
 import { AppIcon } from "../components/app-icon";
 import { GrantsSection, useGrants } from "../components/grants-section";
