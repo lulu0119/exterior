@@ -1,33 +1,20 @@
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tokio::process::Command;
-use tokio::sync::RwLock;
 
 const MARKER: &str = "__EXTERIOR_PATH__";
 const SHELL_TIMEOUT: Duration = Duration::from_secs(10);
-const CACHE_TTL: Duration = Duration::from_secs(60);
-
-static CACHED_PATH: RwLock<Option<(String, Instant)>> = RwLock::const_new(None);
 
 pub async fn resolved_path() -> String {
-    let now = Instant::now();
-    if let Some((cached, expires_at)) = CACHED_PATH.read().await.as_ref() {
-        if *expires_at > now {
-            return cached.clone();
-        }
-    }
     let current = std::env::var("PATH").unwrap_or_default();
-    let fresh = if cfg!(windows) {
-        current
-    } else {
-        let shell = std::env::var("SHELL").ok();
-        probe_login_shell_path(shell.as_deref(), &current, cfg!(target_os = "macos"))
-            .await
-            .unwrap_or(current)
-    };
-    *CACHED_PATH.write().await = Some((fresh.clone(), Instant::now() + CACHE_TTL));
-    fresh
+    if cfg!(windows) {
+        return current;
+    }
+    let shell = std::env::var("SHELL").ok();
+    probe_login_shell_path(shell.as_deref(), &current, cfg!(target_os = "macos"))
+        .await
+        .unwrap_or(current)
 }
 
 pub async fn probe_login_shell_path(

@@ -31,9 +31,10 @@ use crate::protocol::{
 };
 use crate::registry::{
     load_acp_registry, platform_target, resolve_all_agents, RegistryAgent, ResolvedAgents,
+    UnavailableAgent,
 };
 use crate::shell_path;
-use crate::storage::{DaemonState, DaemonStatus, ExteriorPaths, UnavailableAgent};
+use crate::storage::{DaemonState, DaemonStatus, ExteriorPaths};
 
 const MAX_RETRY_SECS: u64 = 30;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);

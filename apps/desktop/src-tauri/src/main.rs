@@ -10,20 +10,19 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc as std_mpsc, Arc};
+use std::sync::Arc;
 
 use exterior_core::auth::{
     http_client, parse_relay_url, revoke_refresh_token, sign_in_device, AuthError, DeviceCodePrompt,
 };
 use exterior_core::config::{
     edit_gateway_config, expand_and_resolve_path, read_gateway_config, remove_agents_from_list,
-    usable_working_directory, working_directory_info, AgentSummary, ConfigError,
-    WorkingDirectoryInfo,
+    usable_working_directory, working_directory_info, AgentSummary, WorkingDirectoryInfo,
 };
 use exterior_core::protocol::is_valid_env_name;
 use exterior_core::registry::{add_configured_agent, search_registry_types};
 use exterior_core::storage::ExteriorPaths;
-use exterior_core::supervisor::{LogSink, RelayView, Supervisor};
+use exterior_core::supervisor::{RelayView, Supervisor};
 use exterior_core::DEFAULT_CLIENT_ID;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -47,13 +46,45 @@ impl SuppressExit {
 
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
-struct ActiveSignIn {
-    generation: u64,
-    cancel: watch::Sender<bool>,
+#[derive(Default)]
+struct SignInState {
+    next_id: u64,
+    active_id: Option<u64>,
+    cancel: Option<watch::Sender<bool>>,
 }
 
 #[derive(Default)]
-struct SignInSlot(Mutex<(u64, Option<ActiveSignIn>)>);
+struct SignInSlot(Mutex<SignInState>);
+
+impl SignInSlot {
+    async fn start(&self, cancel: watch::Sender<bool>) -> u64 {
+        let mut state = self.0.lock().await;
+        if let Some(prev) = state.cancel.replace(cancel) {
+            let _ = prev.send(true);
+        }
+        state.next_id = state.next_id.saturating_add(1);
+        state.active_id = Some(state.next_id);
+        state.next_id
+    }
+
+    async fn finish(&self, id: u64) -> bool {
+        let mut state = self.0.lock().await;
+        if state.active_id != Some(id) {
+            return false;
+        }
+        state.active_id = None;
+        state.cancel = None;
+        true
+    }
+
+    async fn cancel(&self) {
+        let mut state = self.0.lock().await;
+        state.active_id = None;
+        if let Some(prev) = state.cancel.take() {
+            let _ = prev.send(true);
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,30 +99,25 @@ pub fn state_directory() -> PathBuf {
     ExteriorPaths::default_home().state_dir()
 }
 
-fn desktop_log_sink() -> LogSink {
-    let (tx, rx) = std_mpsc::sync_channel::<String>(256);
-    std::thread::spawn(move || {
-        while let Ok(entry) = rx.recv() {
-            let dir = state_directory();
-            if std::fs::create_dir_all(&dir).is_err() {
-                continue;
-            }
-            let path = dir.join("desktop.log");
-            let fresh = std::fs::metadata(&path).is_ok_and(|m| m.len() > 5_000_000);
-            if let Ok(mut file) = OpenOptions::new()
-                .create(true)
-                .append(!fresh)
-                .write(true)
-                .truncate(fresh)
-                .open(path)
-            {
-                let _ = writeln!(file, "{entry}");
-            }
+fn append_desktop_log(relay: &str, line: &str) {
+    let entry = format!("[{relay}] {line}");
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = state_directory();
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let path = dir.join("desktop.log");
+        let fresh = std::fs::metadata(&path).is_ok_and(|m| m.len() > 5_000_000);
+        if let Ok(mut file) = OpenOptions::new()
+            .create(true)
+            .append(!fresh)
+            .write(true)
+            .truncate(fresh)
+            .open(path)
+        {
+            let _ = writeln!(file, "{entry}");
         }
     });
-    Arc::new(move |relay: &str, line: &str| {
-        let _ = tx.try_send(format!("[{relay}] {line}"));
-    })
 }
 
 pub fn quit(app: &AppHandle) {
@@ -141,7 +167,7 @@ async fn set_working_directory(
     let usable = usable_working_directory(&resolved)?;
     edit_gateway_config(paths, |cfg| {
         cfg.working_directory = Some(usable);
-        Ok::<(), ConfigError>(())
+        Ok(())
     })
     .map_err(|e| e.to_string())
 }
@@ -150,7 +176,7 @@ async fn set_working_directory(
 async fn reset_working_directory(supervisor: State<'_, Arc<Supervisor>>) -> Result<(), String> {
     edit_gateway_config(supervisor.paths(), |cfg| {
         cfg.working_directory = None;
-        Ok::<(), ConfigError>(())
+        Ok(())
     })
     .map_err(|e| e.to_string())
 }
@@ -189,7 +215,7 @@ async fn add_agent(
 async fn remove_agent(supervisor: State<'_, Arc<Supervisor>>, name: String) -> Result<(), String> {
     edit_gateway_config(supervisor.paths(), |cfg| {
         cfg.agents = remove_agents_from_list(&cfg.agents, &[name])?;
-        Ok::<(), ConfigError>(())
+        Ok(())
     })
     .map_err(|e| e.to_string())
 }
@@ -203,18 +229,7 @@ async fn sign_in(
 ) -> Result<(), String> {
     let origin = parse_relay_url(&relay).map_err(|e| e.to_string())?;
     let (cancel_tx, cancel_rx) = watch::channel(false);
-    let generation = {
-        let mut guard = slot.0.lock().await;
-        guard.0 = guard.0.saturating_add(1);
-        let gen = guard.0;
-        if let Some(prev) = guard.1.replace(ActiveSignIn {
-            generation: gen,
-            cancel: cancel_tx,
-        }) {
-            let _ = prev.cancel.send(true);
-        }
-        gen
-    };
+    let sign_in_id = slot.start(cancel_tx).await;
     let paths = supervisor.paths().clone();
     let sup = supervisor.inner().clone();
     let handle = app.clone();
@@ -236,16 +251,7 @@ async fn sign_in(
             );
         });
         let result = sign_in_device(&paths, &origin, DEFAULT_CLIENT_ID, cancel_rx, on_code).await;
-        let is_current = {
-            let slot_state = handle.state::<SignInSlot>();
-            let mut guard = slot_state.0.lock().await;
-            let matches = guard.1.as_ref().is_some_and(|a| a.generation == generation);
-            if matches {
-                guard.1 = None;
-            }
-            matches
-        };
-        if !is_current {
+        if !handle.state::<SignInSlot>().finish(sign_in_id).await {
             return;
         }
         let payload = match result {
@@ -265,9 +271,7 @@ async fn sign_in(
 
 #[tauri::command]
 async fn cancel_sign_in(slot: State<'_, SignInSlot>) -> Result<(), String> {
-    if let Some(active) = slot.0.lock().await.1.take() {
-        let _ = active.cancel.send(true);
-    }
+    slot.cancel().await;
     Ok(())
 }
 
@@ -313,11 +317,10 @@ fn open_url(app: AppHandle, url: String) -> Result<(), String> {
 
 fn main() {
     exterior_core::ensure_crypto_provider();
-    let log_sink = desktop_log_sink();
     let supervisor = Supervisor::new(
         ExteriorPaths::default_home(),
         device_name(),
-        Arc::clone(&log_sink),
+        Arc::new(append_desktop_log),
     );
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -357,7 +360,7 @@ fn main() {
                 quit(app);
             }
         })
-        .setup(move |app| {
+        .setup(|app| {
             let handle = app.handle().clone();
             let window_is_the_app = !window::tray_is_shown();
             app.manage(WindowIsTheApp(window_is_the_app));
@@ -376,10 +379,9 @@ fn main() {
                     let _ = ev_handle.emit("relays-changed", &views);
                 }
             });
-            let rec_log = Arc::clone(&log_sink);
             tauri::async_runtime::spawn(async move {
                 if let Err(msg) = sup.reconcile().await {
-                    rec_log("desktop", &msg);
+                    append_desktop_log("desktop", &msg);
                 }
             });
             if window_is_the_app || !std::env::args().any(|a| a == "--autostart") {

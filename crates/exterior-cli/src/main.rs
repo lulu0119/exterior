@@ -8,7 +8,7 @@ use exterior_core::auth::{
 };
 use exterior_core::config::{
     edit_gateway_config, expand_and_resolve_path, read_gateway_config, remove_agents_from_list,
-    usable_working_directory, working_directory_info, AgentSummary, ConfigError,
+    usable_working_directory, working_directory_info, AgentSummary,
 };
 use exterior_core::daemon::{run_daemon, DaemonOptions, DaemonOutcome};
 use exterior_core::protocol::is_valid_env_name;
@@ -529,7 +529,7 @@ async fn cmd_agent_add(
 fn cmd_agent_remove(names: Vec<String>, paths: &ExteriorPaths) -> CmdResult {
     edit_gateway_config(paths, |cfg| {
         cfg.agents = remove_agents_from_list(&cfg.agents, &names)?;
-        Ok::<(), ConfigError>(())
+        Ok(())
     })
     .map_err(CliErr::error)?;
     let mut printed = HashSet::new();

@@ -163,28 +163,21 @@ impl Supervisor {
         };
         finish_handle(prev.0, prev.1).await;
 
-        let (cancel_tx, cancel_rx) = watch::channel(false);
-        let sup = Arc::clone(self);
-        let url = relay_url.clone();
-        let handle =
-            tokio::spawn(async move { sup.run_supervised(url, generation, cancel_rx).await });
-        let installed = {
+        {
             let mut guard = self.entries.write().await;
-            if let Some(entry) = guard
+            let Some(entry) = guard
                 .get_mut(&relay_url)
                 .filter(|e| e.generation == generation)
-            {
-                entry.cancel_tx = Some(cancel_tx.clone());
-                entry.handle = Some(handle);
-                true
-            } else {
-                handle.abort();
-                false
-            }
-        };
-        if !installed {
-            let _ = cancel_tx.send(true);
-            return;
+            else {
+                return;
+            };
+            let (cancel_tx, cancel_rx) = watch::channel(false);
+            let sup = Arc::clone(self);
+            let url = relay_url.clone();
+            entry.cancel_tx = Some(cancel_tx);
+            entry.handle = Some(tokio::spawn(async move {
+                sup.run_supervised(url, generation, cancel_rx).await
+            }));
         }
         self.broadcast().await;
     }

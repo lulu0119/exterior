@@ -11,7 +11,7 @@ use crate::config::{add_agent_to_list, StoredAgent};
 use crate::launch::{resolve_on_path, Executable};
 use crate::protocol::{is_valid_agent_type, is_valid_env_name, AgentSlot};
 use crate::shell_path;
-use crate::storage::{atomic_write_private, ExteriorPaths, UnavailableAgent};
+use crate::storage::{atomic_write_private, ExteriorPaths};
 use crate::ACP_REGISTRY_URL;
 
 const CACHE_MAX_AGE: Duration = Duration::from_secs(3600);
@@ -71,6 +71,13 @@ pub struct RegistryAgentStatus {
 pub struct LaunchableAgent {
     pub agent: StoredAgent,
     pub launch: AgentLaunch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnavailableAgent {
+    pub name: String,
+    pub agent_type: String,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Default)]

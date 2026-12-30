@@ -24,23 +24,21 @@ pub enum StorageError {
     DeviceKey(String),
 }
 
-pub fn relay_storage_key(relay_url: &str) -> Result<String, StorageError> {
-    let origin =
-        parse_relay_url(relay_url).map_err(|e| StorageError::InvalidRelay(e.to_string()))?;
-    let parsed = url::Url::parse(&origin).map_err(|e| StorageError::InvalidRelay(e.to_string()))?;
-    let host = parsed.host_str().unwrap_or("relay");
-    let host_port = parsed
-        .port()
-        .map_or_else(|| host.to_string(), |p| format!("{host}_{p}"));
-    Ok(format!(
-        "{}_{}",
-        parsed.scheme(),
-        sanitize_segment(&host_port)
-    ))
+fn normalize_origin(relay_url: &str) -> Result<String, StorageError> {
+    parse_relay_url(relay_url).map_err(|e| StorageError::InvalidRelay(e.to_string()))
 }
 
-pub fn relay_file_name(relay_url: &str) -> Result<String, StorageError> {
-    Ok(format!("{}.json", relay_storage_key(relay_url)?))
+fn key_for_origin(origin: &str) -> String {
+    match url::Url::parse(origin) {
+        Ok(parsed) => {
+            let host = parsed.host_str().unwrap_or("relay");
+            let host_port = parsed
+                .port()
+                .map_or_else(|| host.to_string(), |p| format!("{host}_{p}"));
+            format!("{}_{}", parsed.scheme(), sanitize_segment(&host_port))
+        }
+        Err(_) => sanitize_segment(origin),
+    }
 }
 
 fn sanitize_segment(input: &str) -> String {
@@ -64,13 +62,6 @@ pub struct SignIn {
     pub access_token: String,
     pub refresh_token: String,
     pub expires_at: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnavailableAgent {
-    pub name: String,
-    pub agent_type: String,
-    pub reason: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,31 +142,27 @@ impl ExteriorPaths {
         self.state_dir().join("locks")
     }
 
-    fn sign_in_path(&self, relay_url: &str) -> Result<PathBuf, StorageError> {
-        Ok(self
-            .config_dir()
+    fn sign_in_path(&self, origin: &str) -> PathBuf {
+        self.config_dir()
             .join("sign-ins")
-            .join(relay_file_name(relay_url)?))
+            .join(format!("{}.json", key_for_origin(origin)))
     }
 
-    fn device_key_path(&self, relay_url: &str) -> Result<PathBuf, StorageError> {
-        Ok(self
-            .config_dir()
+    fn device_key_path(&self, origin: &str) -> PathBuf {
+        self.config_dir()
             .join("devices")
-            .join(relay_file_name(relay_url)?))
+            .join(format!("{}.json", key_for_origin(origin)))
     }
 
-    fn daemon_state_path(&self, relay_url: &str) -> Result<PathBuf, StorageError> {
-        Ok(self
-            .state_dir()
+    fn daemon_state_path(&self, origin: &str) -> PathBuf {
+        self.state_dir()
             .join("daemons")
-            .join(relay_file_name(relay_url)?))
+            .join(format!("{}.json", key_for_origin(origin)))
     }
 
-    fn lock_path(&self, kind: &str, relay_url: &str) -> Result<PathBuf, StorageError> {
-        Ok(self
-            .locks_dir()
-            .join(format!("{kind}-{}.lock", relay_storage_key(relay_url)?)))
+    fn lock_path(&self, kind: &str, origin: &str) -> PathBuf {
+        self.locks_dir()
+            .join(format!("{kind}-{}.lock", key_for_origin(origin)))
     }
 
     pub fn read_sign_ins(&self) -> Result<Vec<SignIn>, StorageError> {
@@ -196,9 +183,8 @@ impl ExteriorPaths {
     }
 
     pub fn read_sign_in(&self, relay_url: &str) -> Result<Option<SignIn>, StorageError> {
-        let origin =
-            parse_relay_url(relay_url).map_err(|e| StorageError::InvalidRelay(e.to_string()))?;
-        let path = self.sign_in_path(&origin)?;
+        let origin = normalize_origin(relay_url)?;
+        let path = self.sign_in_path(&origin);
         if !path.exists() {
             return Ok(None);
         }
@@ -206,37 +192,33 @@ impl ExteriorPaths {
     }
 
     pub fn write_sign_in(&self, sign_in: &SignIn) -> Result<(), StorageError> {
-        let origin = parse_relay_url(&sign_in.relay_url)
-            .map_err(|e| StorageError::InvalidRelay(e.to_string()))?;
+        let origin = normalize_origin(&sign_in.relay_url)?;
         let normalized = SignIn {
             relay_url: origin.clone(),
             ..sign_in.clone()
         };
-        let lock_path = self.lock_path("sign-in", &origin)?;
-        let path = self.sign_in_path(&origin)?;
-        with_file_lock(&lock_path, || write_json_private(&path, &normalized))
+        write_json_private(&self.sign_in_path(&origin), &normalized)
     }
 
     pub fn remove_sign_in(&self, relay_url: &str) -> Result<(), StorageError> {
-        let origin =
-            parse_relay_url(relay_url).map_err(|e| StorageError::InvalidRelay(e.to_string()))?;
-        let lock_path = self.lock_path("sign-in", &origin)?;
-        let path = self.sign_in_path(&origin)?;
-        with_file_lock(&lock_path, || {
-            if path.exists() {
-                fs::remove_file(&path)?;
-            }
-            Ok(())
-        })
+        let origin = normalize_origin(relay_url)?;
+        let path = self.sign_in_path(&origin);
+        if path.exists() {
+            fs::remove_file(&path)?;
+        }
+        Ok(())
     }
 
     pub fn read_device_key(&self, relay_url: &str) -> Result<Option<DeviceKey>, StorageError> {
-        let path = self.device_key_path(relay_url)?;
+        let origin = normalize_origin(relay_url)?;
+        self.read_device_key_at(&self.device_key_path(&origin))
+    }
+
+    fn read_device_key_at(&self, path: &Path) -> Result<Option<DeviceKey>, StorageError> {
         if !path.exists() {
             return Ok(None);
         }
-        let Ok(record) = serde_json::from_str::<StoredDeviceKey>(&fs::read_to_string(&path)?)
-        else {
+        let Ok(record) = serde_json::from_str::<StoredDeviceKey>(&fs::read_to_string(path)?) else {
             return Ok(None);
         };
         DeviceKey::from_jwk(&record.key)
@@ -245,12 +227,10 @@ impl ExteriorPaths {
     }
 
     pub fn device_key_for(&self, relay_url: &str) -> Result<DeviceKey, StorageError> {
-        let origin =
-            parse_relay_url(relay_url).map_err(|e| StorageError::InvalidRelay(e.to_string()))?;
-        let lock_path = self.lock_path("device-key", &origin)?;
-        let path = self.device_key_path(&origin)?;
-        with_file_lock(&lock_path, || {
-            if let Some(existing) = self.read_device_key(&origin)? {
+        let origin = normalize_origin(relay_url)?;
+        let path = self.device_key_path(&origin);
+        with_file_lock(&self.lock_path("device-key", &origin), || {
+            if let Some(existing) = self.read_device_key_at(&path)? {
                 return Ok(existing);
             }
             let key = DeviceKey::generate();
@@ -267,7 +247,8 @@ impl ExteriorPaths {
         &self,
         relay_url: &str,
     ) -> Result<Option<DaemonLock>, StorageError> {
-        let path = self.lock_path("daemon", relay_url)?;
+        let origin = normalize_origin(relay_url)?;
+        let path = self.lock_path("daemon", &origin);
         ensure_private_parent(&path)?;
         let file = OpenOptions::new()
             .create(true)
@@ -281,11 +262,12 @@ impl ExteriorPaths {
             .map(|()| DaemonLock { _file: file }))
     }
 
-    pub fn is_daemon_locked(&self, relay_url: &str) -> bool {
-        let Ok(path) = self.lock_path("daemon", relay_url) else {
-            return false;
-        };
-        let Ok(file) = OpenOptions::new().read(true).write(true).open(path) else {
+    fn is_daemon_locked(&self, origin: &str) -> bool {
+        let Ok(file) = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(self.lock_path("daemon", origin))
+        else {
             return false;
         };
         if file.try_lock_exclusive().is_ok() {
@@ -297,19 +279,20 @@ impl ExteriorPaths {
     }
 
     pub fn write_daemon_state(&self, state: &DaemonState) -> Result<(), StorageError> {
-        let path = self.daemon_state_path(&state.relay_url)?;
-        write_json_private(&path, state)
+        let origin = normalize_origin(&state.relay_url)?;
+        write_json_private(&self.daemon_state_path(&origin), state)
     }
 
     pub fn read_daemon_state(&self, relay_url: &str) -> Result<Option<DaemonState>, StorageError> {
-        let path = self.daemon_state_path(relay_url)?;
+        let origin = normalize_origin(relay_url)?;
+        let path = self.daemon_state_path(&origin);
         if !path.exists() {
             return Ok(None);
         }
         let Ok(mut state) = serde_json::from_str::<DaemonState>(&fs::read_to_string(&path)?) else {
             return Ok(None);
         };
-        if state.status != DaemonStatus::Stopped && !self.is_daemon_locked(relay_url) {
+        if state.status != DaemonStatus::Stopped && !self.is_daemon_locked(&origin) {
             state.status = DaemonStatus::Stopped;
             state.message = Some("The daemon exited without saying why.".into());
         }
@@ -359,18 +342,19 @@ pub fn choose_relay(
     }
 }
 
-pub fn with_file_lock<T>(
+pub fn with_file_lock<T, E: From<StorageError>>(
     lock_path: &Path,
-    action: impl FnOnce() -> Result<T, StorageError>,
-) -> Result<T, StorageError> {
+    action: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
     ensure_private_parent(lock_path)?;
     let lock = OpenOptions::new()
         .create(true)
         .read(true)
         .write(true)
         .truncate(false)
-        .open(lock_path)?;
-    lock.lock_exclusive()?;
+        .open(lock_path)
+        .map_err(StorageError::from)?;
+    lock.lock_exclusive().map_err(StorageError::from)?;
     let res = action();
     let _ = lock.unlock();
     res
@@ -384,6 +368,14 @@ pub fn atomic_write_private(path: &Path, bytes: &[u8]) -> Result<(), StorageErro
         std::process::id(),
         TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
+    if let Err(err) = write_private_file(&temp, bytes).and_then(|()| replace_file(&temp, path)) {
+        let _ = fs::remove_file(&temp);
+        return Err(err.into());
+    }
+    Ok(())
+}
+
+fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut opts = OpenOptions::new();
     opts.create(true).write(true).truncate(true);
     #[cfg(unix)]
@@ -391,21 +383,9 @@ pub fn atomic_write_private(path: &Path, bytes: &[u8]) -> Result<(), StorageErro
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let write_res = (|| -> std::io::Result<()> {
-        let mut file = opts.open(&temp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        Ok(())
-    })();
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&temp);
-        return Err(err.into());
-    }
-    if let Err(err) = replace_file(&temp, path) {
-        let _ = fs::remove_file(&temp);
-        return Err(err.into());
-    }
-    Ok(())
+    let mut file = opts.open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 #[cfg(windows)]

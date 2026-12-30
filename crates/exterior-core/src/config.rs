@@ -211,41 +211,22 @@ pub fn write_gateway_config(
     paths: &ExteriorPaths,
     config: &GatewayConfig,
 ) -> Result<(), ConfigError> {
-    with_file_lock(&paths.locks_dir().join("config.lock"), || {
-        write_config_unlocked(paths, config)
-    })?;
-    Ok(())
+    with_file_lock::<_, ConfigError>(&paths.locks_dir().join("config.lock"), || {
+        write_config_unlocked(paths, config)?;
+        Ok(())
+    })
 }
 
 pub fn edit_gateway_config<T>(
     paths: &ExteriorPaths,
     mutate: impl FnOnce(&mut GatewayConfig) -> Result<T, ConfigError>,
 ) -> Result<T, ConfigError> {
-    let mut output = None;
-    let mut err_out = None;
     with_file_lock(&paths.locks_dir().join("config.lock"), || {
-        let mut config = match read_gateway_config(paths) {
-            Ok(c) => c,
-            Err(err) => {
-                err_out = Some(err);
-                return Ok(());
-            }
-        };
-        match mutate(&mut config) {
-            Ok(val) => {
-                write_config_unlocked(paths, &config)?;
-                output = Some(val);
-            }
-            Err(err) => {
-                err_out = Some(err);
-            }
-        }
-        Ok(())
-    })?;
-    if let Some(err) = err_out {
-        return Err(err);
-    }
-    Ok(output.expect("edit_gateway_config produced neither value nor error"))
+        let mut config = read_gateway_config(paths)?;
+        let out = mutate(&mut config)?;
+        write_config_unlocked(paths, &config)?;
+        Ok(out)
+    })
 }
 
 fn write_config_unlocked(
