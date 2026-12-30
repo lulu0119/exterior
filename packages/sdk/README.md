@@ -15,10 +15,12 @@ Import only the entry for your role. `client` and the root run in a browser; `de
 | Entry | For |
 | --- | --- |
 | `@exterioragentprotocol/sdk/client` | A web app: sign-in, devices, connections. |
+| `@exterioragentprotocol/sdk/client/mcp` | A web app serving browser MCP tools to an agent (`serveMcp`). |
 | `@exterioragentprotocol/sdk/client/react` | A React web app: `useAccount`. |
 | `@exterioragentprotocol/sdk/device` | A daemon: device sign-in, the device socket, and agent processes. |
 | `@exterioragentprotocol/sdk/relay` | A relay: the device and connection registry. |
-| `@exterioragentprotocol/sdk` | The wire messages, paths, and close codes every role shares. |
+| `@exterioragentprotocol/sdk` | The wire/HTTP Zod schemas, paths, and close codes every role shares. |
+| `@exterioragentprotocol/sdk/schema/eap-v1.schema.json` | Generated Draft 2020-12 JSON Schema for EAP v1. |
 
 ## Quick start (React)
 
@@ -65,11 +67,11 @@ There is no anonymous registration.
 
 ## Without React
 
-`beginBrowserSignIn({ relayUrl, redirectUri, store, clientId, returnTo })` returns the relay address to navigate to. Pass `sessionStorage` as `store`. `returnTo` is optional. `finishBrowserSignIn({ relayUrl, redirectUri, callbackUrl, store, clientId })` redeems the code and returns the tokens and saved `returnTo`. Racing callers share one redemption. `storedAccessToken({ relayUrl, store, clientId })` returns a live access token, refreshing within the last minute of expiry, or `undefined` once the sign-in is gone. Callers that race share one refresh. `clearBrowserSignIn(store)` signs out.
+`beginBrowserSignIn({ relayUrl, redirectUri, store, clientId, returnTo })` returns the relay address to navigate to. Pass `sessionStorage` as `store`. `returnTo` is optional. `finishBrowserSignIn({ relayUrl, redirectUri, callbackUrl, store, clientId })` redeems the code and returns the tokens and saved `returnTo`. Racing callers share one redemption. `storedAccessToken({ relayUrl, store, clientId })` returns a live access token, refreshing within the last minute of expiry, or `undefined` once the sign-in is gone. Callers that race share one refresh. `clearBrowserSignIn(store, { relayUrl, clientId })` signs out.
 
 ## Devices and connections
 
-With an access token: `listDevices(relayUrl, accessToken)` lists the account's online devices, each with its agents and its `platform` (`macos`, `windows`, or `linux`); `openConnection(relayUrl, accessToken, { deviceId, agentName })` starts the agent and returns `{ url }`: dial `url` once, right away, and use it as the ACP connection. A request the relay refuses throws `RelayError`; decide by its `code` (`target_not_found`, `agent_start_failed`, `device_timeout`, …).
+With an access token: `listDevices(relayUrl, accessToken)` lists the account's online devices, each with its agents and its `platform` (`macos`, `windows`, `linux`, or any future non-empty platform string); `openConnection(relayUrl, accessToken, { deviceId, agentName })` starts the agent and returns `{ url }`: dial `url` once, right away, and use it as the ACP connection. A request the relay refuses throws `RelayError`; decide by its `code` (`target_not_found`, `agent_start_failed`, `device_timeout`, …).
 
 A connection lasts as long as its socket. When the socket closes, `closeReason(attachCloseCodes, event.code)` says why: `ticket_rejected` (the ticket was dialed already, or expired: open a new connection), `agent_exited`, `device_gone`, `revoked` (sign in again first), or `frame_too_large` (an ACP message exceeded 4 MiB). To continue a conversation, open a new connection and use ACP `session/resume` or `session/load`. A page that may mount twice keeps one socket per connection; a second dial on the same ticket is rejected and costs a second agent start.
 
@@ -106,7 +108,7 @@ The endpoint lasts as long as its socket. Closing the page or calling `close()` 
 - `generateDeviceKey()` makes a device's key, and `exportDeviceKey` and `importDeviceKey` keep it as a private JWK. Keep one per relay: a new key is a new device. `deviceIdOf(key)` is its thumbprint, the device id. `dpopProof(key, method, url, accessToken?)` proves the key for one request (RFC 9449).
 - `beginDeviceAuthorization({ relayUrl, clientId })` and `pollDeviceAuthorization(pending, key, signal)` sign a device in with a code the person approves (RFC 8628). `clientId` is the device software's: a metadata document address or a client id the relay issued. The tokens are bound to `key`, and `refreshAccessToken` takes it as `deviceKey`.
 - `createDeviceHost({ relayUrl, deviceKey, hostname, platform, workingDirectory, agents, launch, heartbeatMs })` runs the device's agents. For each `open` it calls `launch(agentName, workingDirectory)`, which returns `{ child, stop }` for a started process or a reason it cannot start one, then dials that connection's agent socket with a proof of the key and carries the agent over it, one frame per line, with backpressure both ways (`carryAgent`). The agent ending closes the socket, and the socket closing stops the agent. `setAgents` and `setWorkingDirectory` say hello again; running agents keep their agent and directory. `stop()` stops every agent, as the device shuts down.
-- `connectDevice({ relayUrl, accessToken, deviceKey, host, inform, onConnected, heartbeatMs, signal })` opens one device socket with the key-bound token and a proof, attaches the host to it, pings the relay, and resolves with how the socket ended: `replaced` and `revoked` are the relay's close codes, `unauthorized` and `forbidden` a refused upgrade, and `unsupported_version` a relay without this version's path. Agents keep running across device sockets; reconnecting is the caller's.
+- `connectDevice({ relayUrl, accessToken, deviceKey, host, onEvent, onConnected, heartbeatMs, signal })` opens one device socket with the key-bound token and a proof, attaches the host to it, pings the relay, and resolves with how the socket ended: `replaced` and `revoked` are the relay's close codes, `unauthorized` and `forbidden` a refused upgrade, and `unsupported_version` a relay without this version's path. Agents keep running across device sockets; reconnecting is the caller's.
 - `devicePlatform(process.platform)` names the platform to report.
 
 ## Running a relay

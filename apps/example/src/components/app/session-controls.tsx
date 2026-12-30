@@ -1,3 +1,5 @@
+import type { SessionConfigOption } from "@agentclientprotocol/sdk";
+import { useAcpState, type AcpClient } from "@/acp/use-acp-runtime";
 import {
   ModelSelector,
   ModelSelectorContent,
@@ -6,30 +8,30 @@ import {
 } from "@/components/assistant-ui/elements/model-selector.aui";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@exterior/ui/select";
 import { Switch } from "@exterior/ui/switch";
-import { useAcpConfigOptions, useAcpModes, useAcpRuntimeExtras } from "@hafbit/react-acp";
 
-type ConfigOption = ReturnType<typeof useAcpConfigOptions>[number];
-type SelectConfigOption = ConfigOption & { type: "select" };
+type SelectConfigOption = Extract<SessionConfigOption, { type: "select" }>;
 type Choice = { value: string; name: string; description?: string | null };
 
-/** ACP select options may be grouped; the pickers show the flat list. */
 function flattenChoices(option: SelectConfigOption): Choice[] {
   return option.options.flatMap((item) => ("group" in item ? item.options : [item]));
 }
 
-/** ACP tags well-known options with a category; agents advertise them as config options. */
-function findSelectOption(options: readonly ConfigOption[], category: string): SelectConfigOption | undefined {
+function findSelectOption(
+  options: readonly SessionConfigOption[],
+  category: string,
+): SelectConfigOption | undefined {
   return options.find(
     (option): option is SelectConfigOption => option.type === "select" && option.category === category,
   );
 }
 
-/** Model, reasoning effort and mode, placed in the composer like the chat apps do. */
-export function SessionControls() {
-  const extras = useAcpRuntimeExtras();
-  const modes = useAcpModes();
-  const configOptions = useAcpConfigOptions();
-  const readOnly = extras.session?.access.mode === "read-only";
+export function SessionControls({ acp }: { acp: AcpClient }) {
+  const status = useAcpState(acp, (state) => state.status);
+  const activeSessionId = useAcpState(acp, (state) => state.activeSessionId);
+  const loading = useAcpState(acp, (state) => state.loading);
+  const modes = useAcpState(acp, (state) => state.modes);
+  const configOptions = useAcpState(acp, (state) => state.configOptions);
+  const readOnly = status !== "ready" || !activeSessionId || loading;
 
   const modelOption = findSelectOption(configOptions, "model");
   const effortOption = findSelectOption(configOptions, "thought_level");
@@ -44,10 +46,11 @@ export function SessionControls() {
         <ModelSelector
           variant="ghost"
           size="sm"
+          disabled={readOnly}
           contentClassName="w-80"
           models={flattenChoices(modelOption).map((choice) => ({ id: choice.value, name: choice.name }))}
           value={modelOption.currentValue}
-          onValueChange={(value) => void extras.setConfigOption(modelOption.id, value)}
+          onValueChange={(value) => void acp.setConfigOption(modelOption.id, value)}
         />
       )}
       {effortOption && (
@@ -56,7 +59,7 @@ export function SessionControls() {
           choices={flattenChoices(effortOption)}
           disabled={readOnly}
           contentClassName="w-40"
-          onChange={(value) => void extras.setConfigOption(effortOption.id, value)}
+          onChange={(value) => void acp.setConfigOption(effortOption.id, value)}
         />
       )}
       {modes ? (
@@ -69,7 +72,7 @@ export function SessionControls() {
           }))}
           disabled={readOnly}
           contentClassName="w-80"
-          onChange={(value) => void extras.setMode(value)}
+          onChange={(value) => void acp.setMode(value)}
         />
       ) : (
         modeOption && (
@@ -78,7 +81,7 @@ export function SessionControls() {
             choices={flattenChoices(modeOption)}
             disabled={readOnly}
             contentClassName="w-80"
-            onChange={(value) => void extras.setConfigOption(modeOption.id, value)}
+            onChange={(value) => void acp.setConfigOption(modeOption.id, value)}
           />
         )
       )}
@@ -89,7 +92,7 @@ export function SessionControls() {
             <Switch
               checked={option.currentValue}
               disabled={readOnly}
-              onCheckedChange={(checked) => void extras.setConfigOption(option.id, checked)}
+              onCheckedChange={(checked) => void acp.setConfigOption(option.id, checked)}
             />
           </label>
         ) : (
@@ -99,7 +102,7 @@ export function SessionControls() {
             value={option.currentValue}
             choices={flattenChoices(option)}
             disabled={readOnly}
-            onChange={(value) => void extras.setConfigOption(option.id, value)}
+            onChange={(value) => void acp.setConfigOption(option.id, value)}
           />
         ),
       )}
@@ -107,10 +110,6 @@ export function SessionControls() {
   );
 }
 
-/**
- * A single-choice list in the same popover as the model picker. Each row
- * wraps its description, so a long one never gets cut off.
- */
 function OptionPicker({
   value,
   choices,

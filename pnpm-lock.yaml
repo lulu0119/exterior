@@ -7,11 +7,6 @@ settings:
 overrides:
   zod: ^4.6.7
 
-patchedDependencies:
-  '@hafbit/react-acp@0.1.9':
-    hash: c08f6c9ef268f50955f9a530f45e2a5604bdbe91c9cf7d46df81d2dfc0a07415
-    path: patches/@hafbit__react-acp@0.1.9.patch
-
 importers:
 
   .:
@@ -78,8 +73,8 @@ importers:
   apps/example:
     dependencies:
       '@agentclientprotocol/sdk':
-        specifier: ^1.9.0
-        version: 1.9.0(zod@4.6.7)
+        specifier: ^2.16.1
+        version: 2.16.1(@modelcontextprotocol/server@2.5.0)(zod@4.6.7)
       '@assistant-ui/react':
         specifier: ^0.15.45
         version: 0.15.45(@opentelemetry/api@1.9.1)(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1))
@@ -89,18 +84,12 @@ importers:
       '@base-ui/react':
         specifier: ^1.10.0
         version: 1.10.0(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      '@exterior/contract':
-        specifier: workspace:*
-        version: link:../../packages/contract
       '@exterior/ui':
         specifier: workspace:*
         version: link:../../packages/ui
       '@exterioragentprotocol/sdk':
         specifier: workspace:*
         version: link:../../packages/sdk
-      '@hafbit/react-acp':
-        specifier: ^0.1.9
-        version: 0.1.9(patch_hash=c08f6c9ef268f50955f9a530f45e2a5604bdbe91c9cf7d46df81d2dfc0a07415)(@assistant-ui/react@0.15.45(@opentelemetry/api@1.9.1)(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1)))(@assistant-ui/store@0.3.26(@assistant-ui/tap@0.9.29(@types/react@19.3.4)(react@19.3.1))(@types/react@19.3.4)(react@19.3.1))(@assistant-ui/tap@0.9.29(@types/react@19.3.4)(react@19.3.1))(@types/react@19.3.4)(assistant-cloud@0.2.13(@opentelemetry/api@1.9.1))(react@19.3.1)
       class-variance-authority:
         specifier: ^0.7.1
         version: 0.7.1
@@ -132,6 +121,9 @@ importers:
       '@tailwindcss/vite':
         specifier: ^4.3.5
         version: 4.3.5(vite@8.4.5(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15))
+      '@testing-library/react':
+        specifier: ^16.3.3
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@types/react':
         specifier: ^19.3.4
         version: 19.3.4
@@ -141,6 +133,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.4.0
         version: 6.4.0(vite@8.4.5(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15))
+      jsdom:
+        specifier: ^31.3.0
+        version: 31.3.0(@noble/hashes@2.4.0)
       playwright:
         specifier: ^1.66.1
         version: 1.66.1
@@ -399,25 +394,13 @@ importers:
 
 packages:
 
-  '@agentclientprotocol/sdk@1.9.0':
-    resolution: {integrity: sha512-saCOTPYBK1iqWqJFAYHXbg3+zCoFXyZZFoqQAwdTWkbrZZPpAETr80QOnYr2l+dzPwL0jpNhn3eDY8MoEIDbUA==}
+  '@agentclientprotocol/sdk@2.16.1':
+    resolution: {integrity: sha512-3+rJtBJ5DIKW6pqMV1Ny1rLi3SNlnOrvOZleS5TzFHpj/kvzqhrqIjW6duuroxxy0Wluiykw6uOM487Qda78QA==}
     peerDependencies:
+      '@modelcontextprotocol/server': ^2.4.0
       zod: ^4.6.7
-
-  '@assistant-ui/core@0.3.25':
-    resolution: {integrity: sha512-LZ8NaX6+AkOXH5P8NUNQ7JW9E3jZOmLkahMw2qGQJXguhuW70rPrfHpmIPP7pufWc+UGk8jLr/qulfaasVgd/g==}
-    peerDependencies:
-      '@assistant-ui/store': ^0.3.18
-      '@assistant-ui/tap': ^0.9.22
-      '@types/react': '*'
-      assistant-cloud: ^0.2.1
-      react: ^18 || ^19
     peerDependenciesMeta:
-      '@types/react':
-        optional: true
-      assistant-cloud:
-        optional: true
-      react:
+      '@modelcontextprotocol/server':
         optional: true
 
   '@assistant-ui/core@0.3.44':
@@ -802,13 +785,6 @@ packages:
   '@guiiai/logg@1.2.12':
     resolution: {integrity: sha512-f8rXJiIixxX8qb0Ldn7n6MNil1M+fY9r2xiCC2+XnVB4YTWPI6951+UNYErnt+ou7S0TMR39qvlb1FkyHwPQNQ==}
 
-  '@hafbit/react-acp@0.1.9':
-    resolution: {integrity: sha512-F13YGAJ+Zj4C+PGEa+U3Z2iOfjtnSQ+GywNPWIl6HGosepnoZEYqqeQ5f5VK12t4+oVdLvlW9EzusI8043TYiA==}
-    engines: {node: '>=20'}
-    peerDependencies:
-      '@assistant-ui/react': ^0.15.0
-      react: ^18.0.0 || ^19.0.0
-
   '@hono/node-server@2.2.0':
     resolution: {integrity: sha512-eRiJ2DMgLE5RPSUmU/MApJpXf5TqK3RnGdqXldPExzX/90FdXN4o92r4TDSXowMSEJ6HSNJB6XfBiuiGsqdP4g==}
     engines: {node: '>=22.12.0'}
@@ -837,6 +813,10 @@ packages:
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
+  '@modelcontextprotocol/core@2.5.0':
+    resolution: {integrity: sha512-rnEcZtyZm/TLb0jmeeHpq4vRGFqUWjwx/6Jrlp3Bd41xAIDD6V27h8E+551bI6NjRIBybN74dUA5rWdKlKeD4A==}
+    engines: {node: '>=20'}
+
   '@modelcontextprotocol/sdk@1.32.3':
     resolution: {integrity: sha512-S6tReHTa9RR8WYYnofFPnLG4nqKWAQV6Oso4565HRMaPf0UwwMnfjM1SM+7wwVWhnleXTxuf0C1C6CAqUjE90w==}
     engines: {node: '>=18'}
@@ -846,6 +826,10 @@ packages:
     peerDependenciesMeta:
       '@cfworker/json-schema':
         optional: true
+
+  '@modelcontextprotocol/server@2.5.0':
+    resolution: {integrity: sha512-+dFfxiExDbgLF9rvHgEHbgXUwtl2aGjHNcnPZpnlakm8CSqGj6a47tOJhHAvyk2dwiwZurvtszEtmfrfn3iI5g==}
+    engines: {node: '>=20'}
 
   '@moeru/std@0.1.0-beta.20':
     resolution: {integrity: sha512-09Nunc5dLT0+oAaLV18nIGHLkQO3LOUGOpGcQ2VIFTqWybJojT9geawhTVtuclYcJtIApgIt+3BLWI1K9dYpFw==}
@@ -2487,23 +2471,6 @@ packages:
     resolution: {integrity: sha512-Izi8RQcffqCeNVgFigKli1ssklIbpHnCYc6AknXGYoB6grJqyeby7jv12JUQgmTAnIDnbck1uxksT4dzN3PWBA==}
     engines: {node: '>=12'}
 
-  assistant-cloud@0.2.13:
-    resolution: {integrity: sha512-ptR42dXgQ8lx+9mR21/UDRWoaEZr4RjwBoxlDTQUTX+Jvsz/DOOrSDRHZIyOCgns9WTicMXvNWnGYvFyRQd7Uw==}
-    peerDependencies:
-      '@opentelemetry/api': ^1.9.0
-      '@opentelemetry/exporter-trace-otlp-http': '>=0.200.0'
-      '@opentelemetry/sdk-trace-base': ^2.1.0
-      ai: ^6.0.0 || ^7.0.0
-    peerDependenciesMeta:
-      '@opentelemetry/api':
-        optional: true
-      '@opentelemetry/exporter-trace-otlp-http':
-        optional: true
-      '@opentelemetry/sdk-trace-base':
-        optional: true
-      ai:
-        optional: true
-
   assistant-cloud@0.3.3:
     resolution: {integrity: sha512-JW2tCNHYSR5YuVtbsM1uuwwzFJmMvPV5Iqxtl9WlyqmrsjR1g4bKci8xAj6kjebMySVuB8ymmxWV1KlzcXpcmw==}
     peerDependencies:
@@ -2519,20 +2486,6 @@ packages:
       '@opentelemetry/sdk-trace-base':
         optional: true
       ai:
-        optional: true
-
-  assistant-stream@0.3.49:
-    resolution: {integrity: sha512-ggdl3B/0sXQY5yx0dAlX0YF2xHFsGCsPPZazmKY9e2IuOTU5O7p0YgJ9AZs+eafURSBGr9qq9L8vPiidfdPMnw==}
-    peerDependencies:
-      ai: ^6.0.0 || ^7.0.0
-      ioredis: ^5.10.1 || ^6.0.0
-      redis: ^5.12.1
-    peerDependenciesMeta:
-      ai:
-        optional: true
-      ioredis:
-        optional: true
-      redis:
         optional: true
 
   assistant-stream@0.3.64:
@@ -4166,24 +4119,11 @@ packages:
 
 snapshots:
 
-  '@agentclientprotocol/sdk@1.9.0(zod@4.6.7)':
+  '@agentclientprotocol/sdk@2.16.1(@modelcontextprotocol/server@2.5.0)(zod@4.6.7)':
     dependencies:
       zod: 4.6.7
-
-  '@assistant-ui/core@0.3.25(@assistant-ui/store@0.3.26(@assistant-ui/tap@0.9.29(@types/react@19.3.4)(react@19.3.1))(@types/react@19.3.4)(react@19.3.1))(@assistant-ui/tap@0.9.29(@types/react@19.3.4)(react@19.3.1))(@types/react@19.3.4)(assistant-cloud@0.2.13(@opentelemetry/api@1.9.1))(react@19.3.1)':
-    dependencies:
-      '@assistant-ui/store': 0.3.26(@assistant-ui/tap@0.9.29(@types/react@19.3.4)(react@19.3.1))(@types/react@19.3.4)(react@19.3.1)
-      '@assistant-ui/tap': 0.9.29(@types/react@19.3.4)(react@19.3.1)
-      assistant-stream: 0.3.49
-      nanoid: 6.0.2
     optionalDependencies:
-      '@types/react': 19.3.4
-      assistant-cloud: 0.2.13(@opentelemetry/api@1.9.1)
-      react: 19.3.1
-    transitivePeerDependencies:
-      - ai
-      - ioredis
-      - redis
+      '@modelcontextprotocol/server': 2.5.0
 
   '@assistant-ui/core@0.3.44(@assistant-ui/store@0.3.26(@assistant-ui/tap@0.9.29(@types/react@19.3.4)(react@19.3.1))(@types/react@19.3.4)(react@19.3.1))(@assistant-ui/tap@0.9.29(@types/react@19.3.4)(react@19.3.1))(@opentelemetry/api@1.9.1)(@types/react@19.3.4)(react@19.3.1)':
     dependencies:
@@ -4470,22 +4410,6 @@ snapshots:
       error-stack-parser: 2.1.4
       pathe: 2.0.3
 
-  '@hafbit/react-acp@0.1.9(patch_hash=c08f6c9ef268f50955f9a530f45e2a5604bdbe91c9cf7d46df81d2dfc0a07415)(@assistant-ui/react@0.15.45(@opentelemetry/api@1.9.1)(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1)))(@assistant-ui/store@0.3.26(@assistant-ui/tap@0.9.29(@types/react@19.3.4)(react@19.3.1))(@types/react@19.3.4)(react@19.3.1))(@assistant-ui/tap@0.9.29(@types/react@19.3.4)(react@19.3.1))(@types/react@19.3.4)(assistant-cloud@0.2.13(@opentelemetry/api@1.9.1))(react@19.3.1)':
-    dependencies:
-      '@agentclientprotocol/sdk': 1.9.0(zod@4.6.7)
-      '@assistant-ui/core': 0.3.25(@assistant-ui/store@0.3.26(@assistant-ui/tap@0.9.29(@types/react@19.3.4)(react@19.3.1))(@types/react@19.3.4)(react@19.3.1))(@assistant-ui/tap@0.9.29(@types/react@19.3.4)(react@19.3.1))(@types/react@19.3.4)(assistant-cloud@0.2.13(@opentelemetry/api@1.9.1))(react@19.3.1)
-      '@assistant-ui/react': 0.15.45(@opentelemetry/api@1.9.1)(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1))
-      react: 19.3.1
-      zod: 4.6.7
-    transitivePeerDependencies:
-      - '@assistant-ui/store'
-      - '@assistant-ui/tap'
-      - '@types/react'
-      - ai
-      - assistant-cloud
-      - ioredis
-      - redis
-
   '@hono/node-server@2.2.0(hono@4.13.27)':
     dependencies:
       hono: 4.13.27
@@ -4518,6 +4442,11 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.6.0
 
+  '@modelcontextprotocol/core@2.5.0':
+    dependencies:
+      zod: 4.6.7
+    optional: true
+
   '@modelcontextprotocol/sdk@1.32.3(zod@4.6.7)':
     dependencies:
       '@hono/node-server': 2.2.0(hono@4.13.27)
@@ -4539,6 +4468,13 @@ snapshots:
       zod-to-json-schema: 3.25.2(zod@4.6.7)
     transitivePeerDependencies:
       - supports-color
+
+  '@modelcontextprotocol/server@2.5.0':
+    dependencies:
+      '@modelcontextprotocol/core': 2.5.0
+      '@opentelemetry/api': 1.9.1
+      zod: 4.6.7
+    optional: true
 
   '@moeru/std@0.1.0-beta.20': {}
 
@@ -6010,16 +5946,6 @@ snapshots:
 
   assertion-error@2.0.1: {}
 
-  assistant-cloud@0.2.13(@opentelemetry/api@1.9.1):
-    dependencies:
-      assistant-stream: 0.3.64
-    optionalDependencies:
-      '@opentelemetry/api': 1.9.1
-    transitivePeerDependencies:
-      - ioredis
-      - redis
-    optional: true
-
   assistant-cloud@0.3.3(@opentelemetry/api@1.9.1):
     dependencies:
       assistant-stream: 0.3.64
@@ -6028,13 +5954,6 @@ snapshots:
     transitivePeerDependencies:
       - ioredis
       - redis
-
-  assistant-stream@0.3.49:
-    dependencies:
-      '@standard-schema/spec': 1.1.0
-      '@types/json-schema': 7.0.15
-      nanoid: 6.0.2
-      secure-json-parse: 4.1.1
 
   assistant-stream@0.3.64:
     dependencies:

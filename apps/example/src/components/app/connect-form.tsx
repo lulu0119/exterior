@@ -4,7 +4,7 @@ import { ArrowRightIcon, ArrowUpRightIcon, BotIcon, LaptopIcon, LoaderCircleIcon
 import { useEffect, useRef, useState } from "react";
 import { Button, buttonVariants } from "@exterior/ui/button";
 import { cn } from "cn";
-import { exteriorRelayUrl } from "@/lib/relay-url";
+import { exteriorRelayUrl } from "@/lib/config";
 
 export type ConnectedAgent = {
   url: string;
