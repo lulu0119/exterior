@@ -250,7 +250,7 @@ impl DaemonHost {
             }
         };
         let (Some(mut stdout), Some(mut stdin)) =
-            (process.child.stdout.take(), process.child.stdin.take())
+            (process.child.stdout().take(), process.child.stdin().take())
         else {
             process.stop().await;
             return;

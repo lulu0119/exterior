@@ -3,7 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use notify_debouncer_mini::notify::{RecommendedWatcher, RecursiveMode};
+use notify_debouncer_mini::{new_debouncer, DebounceEventResult, DebouncedEventBatch, Debouncer};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -353,7 +354,7 @@ pub fn remove_agents_from_list(
 }
 
 pub struct ConfigWatcher {
-    _watcher: RecommendedWatcher,
+    _debouncer: Debouncer<RecommendedWatcher>,
 }
 
 pub fn watch_gateway_config(
@@ -369,52 +370,42 @@ pub fn watch_gateway_config(
 > {
     let config_dir = paths.config_dir();
     fs::create_dir_all(&config_dir)?;
-    let (raw_tx, mut raw_rx) = mpsc::unbounded_channel::<()>();
     let target = paths.config_file().file_name().map(|n| n.to_os_string());
-    let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
-        if let Ok(ev) = res {
-            if ev.paths.is_empty()
-                || ev
-                    .paths
-                    .iter()
-                    .any(|p| p.file_name().map(|n| n.to_os_string()) == target)
-            {
-                let _ = raw_tx.send(());
+    let (out_tx, out_rx) = mpsc::unbounded_channel();
+    let mut current = initial;
+    let mut debouncer = new_debouncer(settle, move |res: DebounceEventResult| {
+        let changed = match res {
+            Ok(DebouncedEventBatch::Events(events)) => events
+                .iter()
+                .any(|e| e.path.file_name().map(|n| n.to_os_string()) == target),
+            Ok(DebouncedEventBatch::Rescan) => true,
+            _ => false,
+        };
+        if !changed {
+            return;
+        }
+        match read_gateway_config(&paths) {
+            Ok(config) if config != current => {
+                current = config.clone();
+                let _ = out_tx.send(Ok(config));
+            }
+            Ok(_) => {}
+            Err(err) => {
+                let _ = out_tx.send(Err(err.to_string()));
             }
         }
     })
     .map_err(|e| ConfigError::Validation(format!("Failed to watch config: {e}")))?;
-    watcher
+    debouncer
+        .watcher()
         .watch(&config_dir, RecursiveMode::NonRecursive)
         .map_err(|e| ConfigError::Validation(format!("Failed to watch config: {e}")))?;
-
-    let (out_tx, out_rx) = mpsc::unbounded_channel();
-    tokio::spawn(async move {
-        let mut current = initial;
-        while raw_rx.recv().await.is_some() {
-            loop {
-                tokio::select! {
-                    maybe = raw_rx.recv() => if maybe.is_none() { return; },
-                    _ = tokio::time::sleep(settle) => break,
-                }
-            }
-            match read_gateway_config(&paths) {
-                Ok(config) if config != current => {
-                    current = config.clone();
-                    if out_tx.send(Ok(config)).is_err() {
-                        return;
-                    }
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    if out_tx.send(Err(err.to_string())).is_err() {
-                        return;
-                    }
-                }
-            }
-        }
-    });
-    Ok((ConfigWatcher { _watcher: watcher }, out_rx))
+    Ok((
+        ConfigWatcher {
+            _debouncer: debouncer,
+        },
+        out_rx,
+    ))
 }
 
 #[cfg(test)]

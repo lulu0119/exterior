@@ -1,16 +1,13 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
-use fs2::FileExt;
 use serde::{Deserialize, Serialize};
+use tempfile::Builder as TempFileBuilder;
 use thiserror::Error;
 
 use crate::auth::parse_relay_url;
 use crate::dpop::{DeviceKey, PrivateJwk};
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -256,10 +253,7 @@ impl ExteriorPaths {
             .write(true)
             .truncate(false)
             .open(&path)?;
-        Ok(file
-            .try_lock_exclusive()
-            .ok()
-            .map(|()| DaemonLock { _file: file }))
+        Ok(file.try_lock().ok().map(|()| DaemonLock { _file: file }))
     }
 
     fn is_daemon_locked(&self, origin: &str) -> bool {
@@ -270,7 +264,7 @@ impl ExteriorPaths {
         else {
             return false;
         };
-        if file.try_lock_exclusive().is_ok() {
+        if file.try_lock().is_ok() {
             let _ = file.unlock();
             false
         } else {
@@ -354,7 +348,7 @@ pub fn with_file_lock<T, E: From<StorageError>>(
         .truncate(false)
         .open(lock_path)
         .map_err(StorageError::from)?;
-    lock.lock_exclusive().map_err(StorageError::from)?;
+    lock.lock().map_err(StorageError::from)?;
     let res = action();
     let _ = lock.unlock();
     res
@@ -362,60 +356,14 @@ pub fn with_file_lock<T, E: From<StorageError>>(
 
 pub fn atomic_write_private(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
     ensure_private_parent(path)?;
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-    let temp = path.with_file_name(format!(
-        ".{name}.{}.{}.tmp",
-        std::process::id(),
-        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    if let Err(err) = write_private_file(&temp, bytes).and_then(|()| replace_file(&temp, path)) {
-        let _ = fs::remove_file(&temp);
-        return Err(err.into());
-    }
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut temp = TempFileBuilder::new()
+        .prefix(".exterior-")
+        .tempfile_in(parent)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|e| e.error)?;
     Ok(())
-}
-
-fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut opts = OpenOptions::new();
-    opts.create(true).write(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut file = opts.open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
-}
-
-#[cfg(windows)]
-fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{
-        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-    };
-
-    let mut src: Vec<u16> = from.as_os_str().encode_wide().collect();
-    src.push(0);
-    let mut dst: Vec<u16> = to.as_os_str().encode_wide().collect();
-    dst.push(0);
-    let ok = unsafe {
-        MoveFileExW(
-            src.as_ptr(),
-            dst.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    };
-    if ok == 0 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
-}
-
-#[cfg(not(windows))]
-fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
-    fs::rename(from, to)
 }
 
 pub fn ensure_private_parent(path: &Path) -> Result<(), StorageError> {
