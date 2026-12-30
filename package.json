@@ -2,7 +2,7 @@
   "name": "exterior-workspace",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@10.34.4",
+  "packageManager": "pnpm@10.34.10",
   "engines": {
     "node": ">=22"
   },
