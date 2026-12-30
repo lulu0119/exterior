@@ -25,5 +25,5 @@ Code exists and has not been verified yet. Delete the bullet once it passes.
 - EAP v1 against the hosted relay with the Rust daemon: sign in via device flow, open an agent through the agent socket, verify reconnects, device removal, and `logout` revocation.
 - Heartbeats through the hosted relay behind Coolify: a device that loses its network goes offline on the dashboard within a minute, and a daemon whose socket died without closing connects again and is listed once.
 - Example on GitHub Pages: sign in against the relay from `VITE_EXTERIOR_URL`, start a live conversation with a real ACP agent, and verify tool calls, approvals, and multi-directory session switching.
-- A Windows device through the relay: open OpenCode and an `npx` agent from Example without choosing a directory, verify Windows Job Object teardown on stop, and check `exterior agent check`.
+- A Windows device through the relay: open OpenCode and an `npx` agent from Example without choosing a directory, and verify Windows Job Object teardown on stop.
 - The folder dialog on a real window: choose a directory in the desktop app's Settings and see it in `exterior config get working-directory`, and check a cancelled dialog changes nothing.

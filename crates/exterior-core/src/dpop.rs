@@ -23,16 +23,33 @@ pub enum DpopError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PublicJwk { pub crv: String, pub kty: String, pub x: String, pub y: String }
+pub struct PublicJwk {
+    pub crv: String,
+    pub kty: String,
+    pub x: String,
+    pub y: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PrivateJwk { pub kty: String, pub crv: String, pub x: String, pub y: String, pub d: String }
+pub struct PrivateJwk {
+    pub kty: String,
+    pub crv: String,
+    pub x: String,
+    pub y: String,
+    pub d: String,
+}
 
 #[derive(Clone)]
-pub struct DeviceKey { signing: SigningKey }
+pub struct DeviceKey {
+    signing: SigningKey,
+}
 
 impl DeviceKey {
-    pub fn generate() -> Self { Self { signing: SigningKey::random(&mut OsRng) } }
+    pub fn generate() -> Self {
+        Self {
+            signing: SigningKey::random(&mut OsRng),
+        }
+    }
 
     pub fn public_jwk(&self) -> PublicJwk {
         let point = self.signing.verifying_key().to_encoded_point(false);
@@ -46,7 +63,13 @@ impl DeviceKey {
 
     pub fn to_jwk(&self) -> PrivateJwk {
         let p = self.public_jwk();
-        PrivateJwk { kty: p.kty, crv: p.crv, x: p.x, y: p.y, d: URL_SAFE_NO_PAD.encode(self.signing.to_bytes()) }
+        PrivateJwk {
+            kty: p.kty,
+            crv: p.crv,
+            x: p.x,
+            y: p.y,
+            d: URL_SAFE_NO_PAD.encode(self.signing.to_bytes()),
+        }
     }
 
     pub fn from_jwk(jwk: &PrivateJwk) -> Result<Self, DpopError> {
@@ -58,11 +81,16 @@ impl DeviceKey {
             .map_err(|e| DpopError::InvalidJwk(e.to_string()))?
             .try_into()
             .map_err(|_| DpopError::InvalidJwk("expected 32-byte private scalar".into()))?;
-        let secret = SecretKey::from_bytes(&FieldBytes::from(d)).map_err(|e| DpopError::InvalidJwk(e.to_string()))?;
-        let derived = Self { signing: SigningKey::from(secret) };
+        let secret = SecretKey::from_bytes(&FieldBytes::from(d))
+            .map_err(|e| DpopError::InvalidJwk(e.to_string()))?;
+        let derived = Self {
+            signing: SigningKey::from(secret),
+        };
         let public = derived.public_jwk();
         if public.x != jwk.x || public.y != jwk.y {
-            return Err(DpopError::InvalidJwk("public coordinates do not match private scalar".into()));
+            return Err(DpopError::InvalidJwk(
+                "public coordinates do not match private scalar".into(),
+            ));
         }
         Ok(derived)
     }
@@ -72,11 +100,21 @@ impl DeviceKey {
         URL_SAFE_NO_PAD.encode(Sha256::digest(canonical.as_bytes()))
     }
 
-    pub fn dpop_proof(&self, method: &str, url: &str, access_token: Option<&str>, nonce: Option<&str>) -> Result<String, DpopError> {
+    pub fn dpop_proof(
+        &self,
+        method: &str,
+        url: &str,
+        access_token: Option<&str>,
+        nonce: Option<&str>,
+    ) -> Result<String, DpopError> {
         let mut target = Url::parse(url)?;
         match target.scheme() {
-            "wss" => { let _ = target.set_scheme("https"); }
-            "ws" => { let _ = target.set_scheme("http"); }
+            "wss" => {
+                let _ = target.set_scheme("https");
+            }
+            "ws" => {
+                let _ = target.set_scheme("http");
+            }
             _ => {}
         }
         target.set_query(None);
@@ -84,8 +122,12 @@ impl DeviceKey {
 
         let mut jti = [0u8; 16];
         OsRng.fill_bytes(&mut jti);
-        let iat = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-        let header = serde_json::json!({ "typ": "dpop+jwt", "alg": "ES256", "jwk": self.public_jwk() });
+        let iat = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let header =
+            serde_json::json!({ "typ": "dpop+jwt", "alg": "ES256", "jwk": self.public_jwk() });
         let mut claims = serde_json::json!({
             "jti": URL_SAFE_NO_PAD.encode(jti),
             "htm": method,
@@ -104,7 +146,10 @@ impl DeviceKey {
             URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims)?),
         );
         let sig: Signature = self.signing.sign(input.as_bytes());
-        Ok(format!("{input}.{}", URL_SAFE_NO_PAD.encode(sig.to_bytes())))
+        Ok(format!(
+            "{input}.{}",
+            URL_SAFE_NO_PAD.encode(sig.to_bytes())
+        ))
     }
 }
 
@@ -137,23 +182,31 @@ mod tests {
         let parts: Vec<&str> = jwt.split('.').collect();
         assert_eq!(parts.len(), 3);
 
-        let header: serde_json::Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[0]).unwrap()).unwrap();
+        let header: serde_json::Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[0]).unwrap()).unwrap();
         assert_eq!(header["typ"], "dpop+jwt");
         assert_eq!(header["alg"], "ES256");
         assert_eq!(header["jwk"]["crv"], "P-256");
         assert_eq!(header["jwk"]["kty"], "EC");
 
-        let claims: serde_json::Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap();
+        let claims: serde_json::Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap();
         assert_eq!(claims["htm"], "GET");
         assert_eq!(claims["htu"], "https://relay.example.com/eap/v1/device");
         assert_eq!(claims["nonce"], "server-nonce-456");
-        assert_eq!(claims["ath"], URL_SAFE_NO_PAD.encode(Sha256::digest(b"access-token-123")));
+        assert_eq!(
+            claims["ath"],
+            URL_SAFE_NO_PAD.encode(Sha256::digest(b"access-token-123"))
+        );
 
         let sig_bytes = URL_SAFE_NO_PAD.decode(parts[2]).unwrap();
         assert_eq!(sig_bytes.len(), 64);
         let verifying: &VerifyingKey = key.signing.verifying_key();
         verifying
-            .verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &Signature::from_slice(&sig_bytes).unwrap())
+            .verify(
+                format!("{}.{}", parts[0], parts[1]).as_bytes(),
+                &Signature::from_slice(&sig_bytes).unwrap(),
+            )
             .expect("valid ES256 signature");
     }
 }

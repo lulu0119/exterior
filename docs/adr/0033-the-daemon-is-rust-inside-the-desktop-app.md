@@ -13,5 +13,5 @@ Bundling a Node SEA executable beside Tauri shipped a 104–150 MB sidecar, spaw
 ## Consequences
 
 - Desktop runs one in-process Tokio `Supervisor` across all signed-in relays with typed Tauri commands and events, zero sidecar binaries, and zero macOS JIT entitlements.
-- `exterior` ships as a small native CLI binary from `crates/exterior-cli` sharing the exact same `exterior-core` implementation for OAuth 2.1 Device Flow, ES256 DPoP, multi-account `(relay, account)` keyring/file storage, OS file locking, partial-tolerant atomic config persistence, cached login-shell `PATH`, Windows Job Object / POSIX process-group teardown, and ACP `initialize` checks (`exterior agent check`).
+- `exterior` ships as a small native CLI binary from `crates/exterior-cli` sharing the exact same `exterior-core` implementation for OAuth 2.1 Device Flow, ES256 DPoP, one-sign-in-per-relay private file storage ([ADR 0013](0013-one-sign-in-per-relay.md)), OS daemon locking, atomic config persistence, login-shell `PATH` resolution, and Windows Job Object / POSIX process-group teardown.
 - Protocol parity between Rust (`exterior-core`) and TypeScript (`@exterioragentprotocol/sdk`) is enforced by testing both against the shared machine-readable EAP v1 schema and fixtures ([ADR 0032](0032-eap-ships-zod-v4-schemas-and-conformance-fixtures.md)).

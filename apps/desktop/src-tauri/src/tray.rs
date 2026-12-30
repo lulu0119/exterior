@@ -104,7 +104,10 @@ fn summary(views: &[RelayView]) -> String {
             _ => format!("Connected to {} relays", views.len()),
         };
     }
-    if let Some(view) = views.iter().find(|view| view.phase == RelayPhase::Elsewhere) {
+    if let Some(view) = views
+        .iter()
+        .find(|view| view.phase == RelayPhase::Elsewhere)
+    {
         return format!("{} is served by another daemon", host(&view.relay_url));
     }
     if views.iter().all(|view| view.phase == RelayPhase::Stopped) {

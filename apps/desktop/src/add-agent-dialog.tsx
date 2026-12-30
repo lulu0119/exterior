@@ -7,24 +7,17 @@ import { Tabs, TabsList, TabsPanel, TabsTab } from "@exterior/ui/tabs";
 import { cn } from "cn";
 import { XIcon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { errorText, type AddAgentPayload, type AgentType, type Load } from "./api";
+import { api, errorText, type AgentType } from "./api";
 import { splitCommandLine } from "./command-line";
 
+type Load<T> = { kind: "loading" } | { kind: "ready"; value: T } | { kind: "error"; message: string };
 type Source = "registry" | "command";
 
-export function AddAgentDialog({
-  open,
-  onOpenChange,
-  types,
-  takenNames,
-  onSubmit,
-  onAdded,
-}: {
+export function AddAgentDialog({ open, onOpenChange, types, takenNames, onAdded }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   types: Load<AgentType[]>;
   takenNames: string[];
-  onSubmit: (payload: AddAgentPayload) => Promise<void>;
   onAdded: () => void;
 }) {
   const [source, setSource] = useState<Source>("registry");
@@ -57,7 +50,7 @@ export function AddAgentDialog({
     setPending(true);
     setError(undefined);
     try {
-      await onSubmit({
+      await api.addAgent({
         ...(source === "registry" ? { agentType: chosen } : { command }),
         name: name.trim() || undefined,
         env: env.filter(([key]) => key.trim() !== "").map(([key, value]) => [key.trim(), value]),
@@ -94,15 +87,7 @@ export function AddAgentDialog({
             </TabsPanel>
             <TabsPanel value="command" className="flex flex-col gap-2">
               <label htmlFor="agent-command" className="text-sm font-medium">Command</label>
-              <Input
-                id="agent-command"
-                className="font-mono"
-                spellCheck={false}
-                placeholder="pnpm dlx @agentclientprotocol/claude-agent-acp"
-                value={line}
-                onChange={(event) => setLine(event.target.value)}
-                aria-invalid={command === undefined || undefined}
-              />
+              <Input id="agent-command" className="font-mono" spellCheck={false} placeholder="pnpm dlx @agentclientprotocol/claude-agent-acp" value={line} onChange={(event) => setLine(event.target.value)} aria-invalid={command === undefined || undefined} />
               {command === undefined ? <p className="text-xs text-danger-600 dark:text-danger-400">A quote is not closed.</p> : null}
               <p className="text-xs text-muted-foreground">Any program that speaks ACP over stdin and stdout. It must be on this device's PATH, or give its full path.</p>
             </TabsPanel>
@@ -110,14 +95,7 @@ export function AddAgentDialog({
 
           <div className="flex flex-col gap-2">
             <label htmlFor="agent-name" className="text-sm font-medium">Name</label>
-            <Input
-              id="agent-name"
-              required={source === "command"}
-              placeholder={defaultName || "Name shown to web apps"}
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              aria-invalid={nameTaken || undefined}
-            />
+            <Input id="agent-name" required={source === "command"} placeholder={defaultName || "Name shown to web apps"} value={name} onChange={(event) => setName(event.target.value)} aria-invalid={nameTaken || undefined} />
             {nameTaken ? <p className="text-xs text-danger-600 dark:text-danger-400">An agent named {finalName} already exists. Choose another name.</p> : null}
           </div>
 
@@ -139,12 +117,7 @@ function installChip(reason: string | undefined): string {
   return reason.replace(/\.$/, "");
 }
 
-function TypeList({
-  types,
-  search,
-  chosen,
-  onChoose,
-}: {
+function TypeList({ types, search, chosen, onChoose }: {
   types: Load<AgentType[]>;
   search: string;
   chosen?: string;

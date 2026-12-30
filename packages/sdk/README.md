@@ -103,7 +103,7 @@ The endpoint lasts as long as its socket. Closing the page or calling `close()` 
 
 ## Running a device
 
-`device` is what `exterior daemon` runs on; [`docs/manual.md`](../../docs/manual.md) covers setting one up.
+`device` implements the device role in Node/TypeScript for custom daemons and relay tests; [`docs/manual.md`](../../docs/manual.md) covers setting up the official `exterior` daemon.
 
 - `generateDeviceKey()` makes a device's key, and `exportDeviceKey` and `importDeviceKey` keep it as a private JWK. Keep one per relay: a new key is a new device. `deviceIdOf(key)` is its thumbprint, the device id. `dpopProof(key, method, url, accessToken?)` proves the key for one request (RFC 9449).
 - `beginDeviceAuthorization({ relayUrl, clientId })` and `pollDeviceAuthorization(pending, key, signal)` sign a device in with a code the person approves (RFC 8628). `clientId` is the device software's: a metadata document address or a client id the relay issued. The tokens are bound to `key`, and `refreshAccessToken` takes it as `deviceKey`.
