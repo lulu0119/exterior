@@ -1,14 +1,7 @@
 "use client";
 
-import { type ComponentPropsWithRef, forwardRef } from "react";
-import { Slot } from "radix-ui";
-
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@exterior/ui/tooltip";
+import type { ComponentPropsWithRef } from "react";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@exterior/ui/tooltip";
 import { Button } from "@exterior/ui/button";
 import { cn } from "cn";
 
@@ -17,21 +10,29 @@ export type TooltipIconButtonProps = ComponentPropsWithRef<typeof Button> & {
   side?: "top" | "bottom" | "left" | "right";
 };
 
-export const TooltipIconButton = forwardRef<
-  HTMLButtonElement,
-  TooltipIconButtonProps
->(({ children, tooltip, side = "bottom", className, ...rest }, ref) => {
+export function TooltipIconButton({
+  children,
+  tooltip,
+  side = "bottom",
+  className,
+  ...rest
+}: TooltipIconButtonProps) {
   return (
-    <TooltipProvider delay={0}>
-      <Tooltip>
-        <TooltipTrigger render={<Button variant="outline" size="icon" {...rest} className={cn(
-                            "aui-button-icon size-6 p-1 active:scale-90",
-                            className,
-                          )} ref={ref} />}><Slot.Slottable>{children}</Slot.Slottable><span className="aui-sr-only sr-only">{tooltip}</span></TooltipTrigger>
-        <TooltipContent side={side}>{tooltip}</TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            variant="outline"
+            size="icon"
+            {...rest}
+            className={cn("aui-button-icon size-6 p-1 active:scale-90", className)}
+          />
+        }
+      >
+        {children}
+        <span className="aui-sr-only sr-only">{tooltip}</span>
+      </TooltipTrigger>
+      <TooltipContent side={side}>{tooltip}</TooltipContent>
+    </Tooltip>
   );
-});
-
-TooltipIconButton.displayName = "TooltipIconButton";
+}

@@ -1,14 +1,12 @@
 "use client";
 
 import { useMemo, type ComponentPropsWithoutRef, type ReactNode } from "react";
+import { Radio } from "@base-ui/react/radio";
+import { RadioGroup } from "@base-ui/react/radio-group";
 import { cva, type VariantProps } from "class-variance-authority";
 import { CheckIcon, ChevronDownIcon } from "lucide-react";
 import { cn } from "cn";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@exterior/ui/popover";
+import { Popover, PopoverContent, PopoverTrigger } from "@exterior/ui/popover";
 import {
   Command,
   CommandEmpty,
@@ -18,8 +16,6 @@ import {
   CommandList,
   CommandSeparator,
 } from "@exterior/ui/command";
-import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
-
 import {
   getModelEfforts,
   ModelSelectorContext,
@@ -171,8 +167,6 @@ function ModelSelectorTrigger({
       onKeyDown={(e) => {
         onKeyDown?.(e);
         if (e.defaultPrevented) return;
-        // ARIA combobox: arrows open the listbox from a focused trigger.
-        // Popover leaves this to the consumer.
         if (e.key === "ArrowDown" || e.key === "ArrowUp") {
           e.preventDefault();
           setOpen(true);
@@ -188,7 +182,6 @@ function ModelSelectorTrigger({
 
 export type ModelSelectorValueProps = {
   placeholder?: ReactNode;
-  /** Show the active effort level next to the model name. */
   showEffort?: boolean;
   className?: string;
 };
@@ -255,20 +248,10 @@ export type ModelSelectorContentProps = Omit<
   ComponentPropsWithoutRef<typeof PopoverContent>,
   "side"
 > & {
-  /**
-   * Preferred side for the initial placement. Once the popover is open, the
-   * rendered side takes over until it closes, so the popup does not jump
-   * between sides while filtering resizes the list.
-   */
   side?: ComponentPropsWithoutRef<typeof PopoverContent>["side"];
   searchable?: boolean;
 };
 
-/**
- * Hidden input that anchors cmdk's keyboard navigation, keeping the list
- * keyboard-operable without a visible search box. ModelSelectorContent renders
- * one automatically when unfiltered.
- */
 function ModelSelectorFocusAnchor() {
   return (
     <div className="sr-only">
@@ -302,7 +285,7 @@ function ModelSelectorContent({
       side={renderedSide ?? side ?? "bottom"}
       sideOffset={sideOffset}
       className={cn(
-        "bg-popover w-72 min-w-(--radix-popover-trigger-width) overflow-hidden rounded-xl p-0",
+        "bg-popover w-72 min-w-(--anchor-width) overflow-hidden rounded-xl p-0",
         className,
       )}
       {...props}
@@ -486,53 +469,46 @@ function ModelSelectorEffort({
       onKeyDown={(e) => {
         onKeyDown?.(e);
         if (e.defaultPrevented) return;
-        // cmdk's Command root claims Home/End to jump the model list; stop
-        // them here so only the radiogroup reacts.
         if (e.key === "Home" || e.key === "End") e.stopPropagation();
-        // Vertical arrows refocus cmdk's input before the event bubbles to
-        // the Command root: the same keypress then moves the list highlight,
-        // and Enter selects again (cmdk's Enter is inert while a radio has
-        // focus, so the highlight would otherwise move with no way to act).
         if (e.key === "ArrowUp" || e.key === "ArrowDown") {
           e.currentTarget
-            .closest("[cmdk-root]")
-            ?.querySelector<HTMLInputElement>("[cmdk-input]")
+            .closest("[data-slot='command']")
+            ?.querySelector<HTMLInputElement>("[data-slot='command-input']")
             ?.focus();
         }
       }}
       {...props}
     >
       <span className="text-muted-foreground text-xs">{label}</span>
-      <RadioGroupPrimitive.Root
+      <RadioGroup
         value={effort ?? ""}
-        onValueChange={setEffort}
-        orientation="horizontal"
+        onValueChange={(nextValue) => {
+          if (typeof nextValue === "string") setEffort(nextValue);
+        }}
         aria-label={typeof label === "string" ? label : "Reasoning effort"}
         className="flex items-center gap-1"
       >
         {efforts.map((option) => (
-          <RadioGroupPrimitive.Item
+          <Radio.Root
             key={option.id}
             value={option.id}
             className={cn(
               "focus-visible:ring-ring/50 text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer rounded-md px-2 py-1 text-xs transition-colors outline-none focus-visible:ring-1",
-              "data-[state=checked]:bg-accent data-[state=checked]:text-accent-foreground data-[state=checked]:font-medium",
+              "data-[checked]:bg-accent data-[checked]:text-accent-foreground data-[checked]:font-medium",
             )}
           >
             {option.name}
-          </RadioGroupPrimitive.Item>
+          </Radio.Root>
         ))}
-      </RadioGroupPrimitive.Root>
+      </RadioGroup>
     </div>
   );
 }
 
 export type ModelSelectorProps = Omit<ModelSelectorRootProps, "children"> &
   VariantProps<typeof modelSelectorTriggerVariants> & {
-    /** Render a search input above the model list. */
     searchable?: boolean;
-    /** Alignment of the dropdown relative to the trigger. Use `"end"` when the
-     * trigger sits at the right edge of its container. */
+    disabled?: boolean;
     align?: ModelSelectorContentProps["align"];
     className?: string;
     contentClassName?: string;

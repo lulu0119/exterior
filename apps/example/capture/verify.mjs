@@ -4,9 +4,14 @@
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { browserStorageKeys } from "@exterioragentprotocol/sdk/client";
 import { chromium } from "playwright";
 
 const url = process.env.EXAMPLE_URL ?? "http://127.0.0.1:47101/";
+const storageKeys = browserStorageKeys({
+  relayUrl: process.env.VITE_EXTERIOR_URL ?? "https://relay.apps.superpowerlulu.win",
+  clientId: "https://lulu0119.github.io/exterior/oauth-client.json",
+});
 const output = process.env.EXAMPLE_CAPTURE_DIR
   ? resolve(process.env.EXAMPLE_CAPTURE_DIR)
   : resolve("../../.captures/example");
@@ -54,10 +59,10 @@ async function fixture(viewport, signedIn = true) {
     sockets: [],
   };
   if (signedIn)
-    await context.addInitScript(() => {
-      sessionStorage.setItem("exterior.accessToken", "fixture-token");
-      sessionStorage.setItem("exterior.expiresAt", String(Date.now() + 3_600_000));
-    });
+    await context.addInitScript((keys) => {
+      sessionStorage.setItem(keys.accessToken, "fixture-token");
+      sessionStorage.setItem(keys.expiresAt, String(Date.now() + 3_600_000));
+    }, storageKeys);
   await page.route("**/eap/v1/devices", async (route) => {
     if (state.listDelay) await new Promise((resolve) => setTimeout(resolve, state.listDelay));
     await route.fulfill({ status: state.listStatus, json: { devices: state.devices } });
@@ -473,7 +478,7 @@ try {
       await expectVisible(page.getByRole("radio").first());
     }
     if (scenario === "unauthorized")
-      await expectVisible(page.getByRole("button", { name: "Sign in again", exact: true }));
+      await expectVisible(page.getByRole("button", { name: "Sign in with Exterior", exact: true }));
     if (scenario === "slow") {
       await expectVisible(page.getByRole("status"));
       assert.equal(await page.getByText("No devices online yet").count(), 0);

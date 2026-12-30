@@ -14,14 +14,11 @@
   "rtl": false,
   "aliases": {
     "components": "@/components",
-    "utils": "@exterior/ui/utils",
+    "utils": "cn",
     "ui": "@exterior/ui",
     "lib": "@/lib",
     "hooks": "@exterior/ui"
   },
   "menuColor": "default",
-  "menuAccent": "subtle",
-  "registries": {
-    "@assistant-ui": "https://r.assistant-ui.com/styles/default/{name}.json"
-  }
+  "menuAccent": "subtle"
 }
