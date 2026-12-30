@@ -1,0 +1,349 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://exterior.sh/schema/eap-v1.schema.json",
+  "title": "Exterior Agent Protocol v1",
+  "$defs": {
+    "AgentSlot": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[^\\r\\n\\t]{1,128}$"
+        },
+        "agentType": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,63}$"
+        }
+      },
+      "required": [
+        "name",
+        "agentType"
+      ]
+    },
+    "HelloMessage": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "hello"
+        },
+        "hostname": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "workingDirectory": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "agents": {
+          "maxItems": 32,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentSlot"
+          }
+        },
+        "platform": {
+          "type": "string",
+          "enum": [
+            "macos",
+            "windows",
+            "linux"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "hostname",
+        "workingDirectory",
+        "agents",
+        "platform"
+      ]
+    },
+    "OpenFailedMessage": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "open_failed"
+        },
+        "connectionId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{22,128}$"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        }
+      },
+      "required": [
+        "type",
+        "connectionId",
+        "message"
+      ]
+    },
+    "DeviceToRelay": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/HelloMessage"
+        },
+        {
+          "$ref": "#/$defs/OpenFailedMessage"
+        }
+      ]
+    },
+    "OpenMessage": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "open"
+        },
+        "connectionId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{22,128}$"
+        },
+        "agentName": {
+          "type": "string",
+          "pattern": "^[^\\r\\n\\t]{1,128}$"
+        }
+      },
+      "required": [
+        "type",
+        "connectionId",
+        "agentName"
+      ]
+    },
+    "RelayToDevice": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/OpenMessage"
+        }
+      ]
+    },
+    "McpFrame": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "session": {
+              "type": "string",
+              "minLength": 1
+            },
+            "message": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": {}
+            },
+            "relatedRequestId": {
+              "type": [
+                "string",
+                "number"
+              ]
+            }
+          },
+          "required": [
+            "session",
+            "message"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "session": {
+              "type": "string",
+              "minLength": 1
+            },
+            "closed": {
+              "type": "boolean",
+              "const": true
+            }
+          },
+          "required": [
+            "session",
+            "closed"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Device": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "hostname": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "workingDirectory": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentSlot"
+          }
+        },
+        "platform": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "id",
+        "hostname",
+        "workingDirectory",
+        "agents",
+        "platform"
+      ]
+    },
+    "DeviceListResponse": {
+      "type": "object",
+      "properties": {
+        "devices": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Device"
+          }
+        }
+      },
+      "required": [
+        "devices"
+      ]
+    },
+    "OpenConnectionRequest": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "agentName": {
+          "type": "string",
+          "pattern": "^[^\\r\\n\\t]{1,128}$"
+        }
+      },
+      "required": [
+        "deviceId",
+        "agentName"
+      ]
+    },
+    "OpenConnectionResponse": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "format": "uri"
+        }
+      },
+      "required": [
+        "url"
+      ]
+    },
+    "OpenMcpEndpointResponse": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "mcpUrl": {
+          "type": "string",
+          "format": "uri"
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "url",
+        "mcpUrl",
+        "token"
+      ]
+    },
+    "ErrorCode": {
+      "type": "string",
+      "enum": [
+        "invalid_request",
+        "unauthorized",
+        "insufficient_scope",
+        "target_not_found",
+        "agent_start_failed",
+        "device_timeout",
+        "server_error"
+      ]
+    },
+    "ErrorBody": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "ProtectedResourceMetadata": {
+      "type": "object",
+      "properties": {
+        "resource": {
+          "type": "string",
+          "format": "uri"
+        },
+        "authorization_servers": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uri"
+          }
+        },
+        "scopes_supported": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "dpop_signing_alg_values_supported": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "bearer_methods_supported": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "resource_name": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "resource",
+        "authorization_servers"
+      ]
+    }
+  }
+}
