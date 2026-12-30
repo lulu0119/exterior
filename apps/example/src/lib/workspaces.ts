@@ -1,57 +1,111 @@
-import { useEffect, useState } from "react";
+import { useCallback, useRef, useSyncExternalStore } from "react";
 
-/** Paths the agent may use as a working directory must be absolute on this computer. */
 export function isAbsolutePath(value: string): boolean {
   return value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith("\\\\");
 }
 
 export function folderName(path: string): string {
-  const segments = path.split(/[\\/]/).filter(Boolean);
-  return segments.at(-1) ?? path;
+  const trimmed = path.replace(/[\\/]+$/, "");
+  if (trimmed === "") return path;
+  const parts = trimmed.split(/[\\/]/);
+  return parts.at(-1) || path;
 }
 
-export function addWorkspace(workspaces: readonly string[], path: string): string[] {
-  return workspaces.includes(path) ? [...workspaces] : [...workspaces, path];
+export function addWorkspace(list: readonly string[], path: string): string[] {
+  const trimmed = path.trim();
+  if (!isAbsolutePath(trimmed) || list.includes(trimmed)) return [...list];
+  return [...list, trimmed];
 }
 
-export function removeWorkspace(workspaces: readonly string[], path: string): string[] {
-  return workspaces.filter((workspace) => workspace !== path);
+export function removeWorkspace(list: readonly string[], path: string): string[] {
+  return list.filter((item) => item !== path);
 }
 
 function storageKey(deviceId: string, agentName: string): string {
   return `exterior.workspaces.${deviceId}.${agentName}`;
 }
 
-function readStoredWorkspaces(key: string): string[] {
+function readRawWorkspaces(key: string): string | null {
   try {
-    const stored = window.localStorage.getItem(key);
-    const parsed: unknown = stored ? JSON.parse(stored) : [];
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((item): item is string => typeof item === "string" && isAbsolutePath(item));
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function parseStoredWorkspaces(raw: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === "string" && isAbsolutePath(item))
+      : [];
   } catch {
     return [];
   }
 }
 
-/** Working directories the person added for one agent on one device, kept in this browser only. */
+const listeners = new Set<() => void>();
+
+function subscribeWorkspaces(onStoreChange: () => void): () => void {
+  listeners.add(onStoreChange);
+  window.addEventListener("storage", onStoreChange);
+  return () => {
+    listeners.delete(onStoreChange);
+    window.removeEventListener("storage", onStoreChange);
+  };
+}
+
+function writeStoredWorkspaces(key: string, workspaces: readonly string[]): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(workspaces));
+  } catch {}
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
 export function useWorkspaces(
   deviceId: string,
   agentName: string,
 ): {
-  workspaces: readonly string[];
+  workspaces: string[];
   add(path: string): void;
   remove(path: string): void;
 } {
   const key = storageKey(deviceId, agentName);
-  const [workspaces, setWorkspaces] = useState(() => readStoredWorkspaces(key));
+  const snapshotRef = useRef<{ key: string; raw: string | null; workspaces: string[] } | null>(
+    null,
+  );
 
-  useEffect(() => {
-    window.localStorage.setItem(key, JSON.stringify(workspaces));
-  }, [key, workspaces]);
+  const getSnapshot = useCallback(() => {
+    const raw = readRawWorkspaces(key);
+    const cached = snapshotRef.current;
+    if (cached && cached.key === key && cached.raw === raw) {
+      return cached.workspaces;
+    }
+    const workspaces = parseStoredWorkspaces(raw);
+    snapshotRef.current = { key, raw, workspaces };
+    return workspaces;
+  }, [key]);
 
-  return {
-    workspaces,
-    add: (path) => setWorkspaces((current) => addWorkspace(current, path)),
-    remove: (path) => setWorkspaces((current) => removeWorkspace(current, path)),
-  };
+  const workspaces = useSyncExternalStore(subscribeWorkspaces, getSnapshot);
+
+  const add = useCallback(
+    (path: string) => {
+      const current = parseStoredWorkspaces(readRawWorkspaces(key));
+      writeStoredWorkspaces(key, addWorkspace(current, path));
+    },
+    [key],
+  );
+
+  const remove = useCallback(
+    (path: string) => {
+      const current = parseStoredWorkspaces(readRawWorkspaces(key));
+      writeStoredWorkspaces(key, removeWorkspace(current, path));
+    },
+    [key],
+  );
+
+  return { workspaces, add, remove };
 }

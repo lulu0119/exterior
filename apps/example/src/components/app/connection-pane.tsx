@@ -1,18 +1,5 @@
-import { createWebSocketStream } from "@agentclientprotocol/sdk/experimental/ws-client";
-import type { AccountSession } from "@exterioragentprotocol/sdk/client/react";
 import { AssistantRuntimeProvider, AuiIf, useAui } from "@assistant-ui/react";
-import {
-  useAcpAuth,
-  useAcpConnection,
-  useAcpPermissions,
-  useAcpPlan,
-  useAcpRuntime,
-  useAcpRuntimeExtras,
-  useAcpSession,
-  useAcpThreadState,
-  type AcpConnectionStatus,
-} from "@hafbit/react-acp";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import {
   ArrowRightIcon,
   BotIcon,
@@ -23,8 +10,7 @@ import {
   LoaderCircleIcon,
   PlusIcon,
 } from "lucide-react";
-import { createPortal } from "react-dom";
-import { createDirectoryAdapter } from "@/acp/directory-adapter";
+import { useAcpRuntime, useAcpState, type AcpClient } from "@/acp/use-acp-runtime";
 import { AgentPlan } from "@/components/assistant-ui/elements/agent-plan";
 import { ApprovalCard } from "@/components/assistant-ui/elements/approval-card";
 import { EmptyState, EmptyStateGreeting } from "@/components/assistant-ui/elements/empty-state";
@@ -35,96 +21,50 @@ import { Skeleton } from "@exterior/ui/skeleton";
 import { SidebarTrigger } from "@exterior/ui/sidebar";
 import { requestError, type ConnectedAgent } from "./connect-form";
 import { SessionControls } from "./session-controls";
-import { WorkspaceTree } from "./workspace-tree";
 
-export type Connection = ConnectedAgent & { id: string };
+export type ManagedConnection = ConnectedAgent & {
+  id: string;
+  acp: AcpClient;
+};
 
-/** One live ACP connection. Unmounting it closes the connection. */
 export function ConnectionPane({
   connection,
   active,
-  treeSlot,
-  openConnection,
-  onStatusChange,
 }: {
-  connection: Connection;
+  connection: ManagedConnection;
   active: boolean;
-  treeSlot: HTMLElement | null;
-  openConnection: AccountSession["openConnection"];
-  onStatusChange: (id: string, status: AcpConnectionStatus) => void;
 }) {
-  const [directories] = useState(() => {
-    // A connection's address is dialed once. The form opened the first; each reconnect opens another.
-    let opened: string | undefined = connection.url;
-    return createDirectoryAdapter(async ({ signal }) => {
-      const url =
-        opened ??
-        (
-          await openConnection(
-            { deviceId: connection.deviceId, agentName: connection.agentName },
-            AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
-          )
-        ).url;
-      opened = undefined;
-      return createWebSocketStream(url);
-    }, connection.workingDirectory);
-  });
-  const runtime = useAcpRuntime({
-    connection: { type: "adapter", adapter: directories.adapter },
-    // The device's directory, for a session created without a chosen one.
-    workspace: { cwd: connection.workingDirectory },
-    clientInfo: { name: "exterior-example", version: "0.0.0" },
-  });
+  const runtime = useAcpRuntime(connection.acp);
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <StatusReporter id={connection.id} onStatusChange={onStatusChange} />
       <section className={active ? "flex h-dvh min-h-0 flex-col" : "hidden"}>
-        <PaneHeader />
-        <PaneBody />
+        <PaneHeader acp={connection.acp} />
+        <PaneBody connection={connection} />
       </section>
-      {active &&
-        treeSlot &&
-        createPortal(
-          <WorkspaceTree
-            deviceId={connection.deviceId}
-            agentName={connection.agentName}
-            directories={directories}
-            defaultDirectory={connection.workingDirectory}
-          />,
-          treeSlot,
-        )}
     </AssistantRuntimeProvider>
   );
 }
 
-function StatusReporter({
-  id,
-  onStatusChange,
-}: {
-  id: string;
-  onStatusChange: (id: string, status: AcpConnectionStatus) => void;
-}) {
-  const { status } = useAcpConnection();
-  useEffect(() => {
-    onStatusChange(id, status);
-  }, [id, status, onStatusChange]);
-  return null;
-}
-
-function PaneHeader() {
-  const session = useAcpSession();
+function PaneHeader({ acp }: { acp: AcpClient }) {
+  const activeSessionId = useAcpState(acp, (state) => state.activeSessionId);
+  const title = useAcpState(acp, (state) =>
+    state.sessions.find((session) => session.sessionId === state.activeSessionId)?.title,
+  );
   return (
     <header className="flex h-14 shrink-0 items-center gap-3 border-b p-4">
       <SidebarTrigger />
-      {session && <p className="min-w-0 truncate text-sm font-medium">{session.info?.title ?? "Untitled conversation"}</p>}
+      {activeSessionId && (
+        <p className="min-w-0 truncate text-sm font-medium">{title ?? "Untitled conversation"}</p>
+      )}
     </header>
   );
 }
 
-function PaneBody() {
-  const { status, reconnect } = useAcpConnection();
-  const activeSessionId = useAcpThreadState((state) => state.activeSessionId);
+function PaneBody({ connection }: { connection: ManagedConnection }) {
+  const { acp } = connection;
+  const status = useAcpState(acp, (state) => state.status);
+  const activeSessionId = useAcpState(acp, (state) => state.activeSessionId);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -132,7 +72,7 @@ function PaneBody() {
     setBusy(true);
     setError("");
     try {
-      await reconnect();
+      await acp.connect();
     } catch (caught) {
       setError(requestError(caught, "Could not reconnect."));
     } finally {
@@ -140,12 +80,14 @@ function PaneBody() {
     }
   }
 
-  if (status === "auth-required") return <AuthPanel />;
+  if (status === "auth-required") return <AuthPanel acp={acp} />;
   if (status === "error" || status === "closed") {
     return (
       <Empty>
         <EmptyHeader>
-          <EmptyMedia variant="icon"><CircleAlertIcon /></EmptyMedia>
+          <EmptyMedia variant="icon">
+            <CircleAlertIcon />
+          </EmptyMedia>
           <EmptyTitle role={error ? "alert" : undefined}>{error || "Disconnected from the agent"}</EmptyTitle>
           <EmptyDescription>
             {error ? "Still disconnected from the agent." : "Trying again reconnects to the agent."}
@@ -175,40 +117,41 @@ function PaneBody() {
           <BotIcon className="size-6" strokeWidth={1.5} aria-hidden />
         </div>
         <EmptyStateGreeting>Your agent is ready</EmptyStateGreeting>
-        <StartConversationButton />
+        <StartConversationButton connection={connection} />
       </EmptyState>
     );
   }
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <PlanPanel />
-      <ApprovalList />
+      <PlanPanel acp={acp} />
+      <ApprovalList acp={acp} />
       <div className="min-h-0 flex-1">
-        <Thread components={chatComponents} composerControls={<SessionControls />} />
+        <Thread components={chatComponents} composerControls={<SessionControls acp={acp} />} />
       </div>
     </div>
   );
 }
 
-function StartConversationButton() {
-  const extras = useAcpRuntimeExtras();
+function StartConversationButton({ connection }: { connection: ManagedConnection }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const creating = useRef(false);
+
   async function create() {
     if (creating.current) return;
     creating.current = true;
     setBusy(true);
     setError("");
     try {
-      await extras.createSession();
-    } catch (error) {
-      setError(error instanceof Error ? error.message : "Could not start a conversation. Try again.");
+      await connection.acp.createSession(connection.workingDirectory);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not start a conversation. Try again.");
     } finally {
       creating.current = false;
       setBusy(false);
     }
   }
+
   return (
     <div className="flex flex-col items-start gap-2">
       <Button disabled={busy} onClick={() => void create()}>
@@ -277,12 +220,12 @@ function ChatWelcome() {
 
 const chatComponents = { Welcome: ChatWelcome };
 
-function AuthPanel() {
-  const auth = useAcpAuth();
+function AuthPanel({ acp }: { acp: AcpClient }) {
+  const methods = useAcpState(acp, (state) => state.authMethods);
   return (
     <div className="flex flex-1 flex-wrap items-center justify-center gap-2 p-6">
-      {auth.methods.map((method) => (
-        <Button key={method.id} variant="outline" onClick={() => void auth.authenticate(method.id)}>
+      {methods.map((method) => (
+        <Button key={method.id} variant="outline" onClick={() => void acp.authenticate(method.id)}>
           {method.name}
         </Button>
       ))}
@@ -290,9 +233,8 @@ function AuthPanel() {
   );
 }
 
-function PlanPanel() {
-  const plan = useAcpPlan();
-  const entries = plan?.entries ?? [];
+function PlanPanel({ acp }: { acp: AcpClient }) {
+  const entries = useAcpState(acp, (state) => state.plan);
   if (entries.length === 0) return null;
   const firstOpenIndex = entries.findIndex((entry) => entry.status !== "completed");
   return (
@@ -306,12 +248,12 @@ function PlanPanel() {
   );
 }
 
-function ApprovalList() {
-  const { pending, reply } = useAcpPermissions();
+function ApprovalList({ acp }: { acp: AcpClient }) {
+  const pending = useAcpState(acp, (state) => state.pendingPermissions);
   if (pending.length === 0) return null;
   return (
     <div className="flex flex-col gap-2 px-4 pt-3">
-      {pending.map(({ request }) => {
+      {pending.map((request) => {
         const { toolCallId } = request.toolCall;
         const allowOnce = request.options.find((option) => option.kind === "allow_once");
         const allowAlways = request.options.find((option) => option.kind === "allow_always");
@@ -327,9 +269,9 @@ function ApprovalList() {
             allowOnceLabel="Allow"
             alwaysAllowLabel="Always allow"
             denyLabel="Deny"
-            onAllowOnce={allowOnce ? () => void reply(toolCallId, allowOnce.optionId) : undefined}
-            onAlwaysAllow={allowAlways ? () => void reply(toolCallId, allowAlways.optionId) : undefined}
-            onDeny={() => void reply(toolCallId, reject?.optionId)}
+            onAllowOnce={allowOnce ? () => acp.replyPermission(toolCallId, allowOnce.optionId) : undefined}
+            onAlwaysAllow={allowAlways ? () => acp.replyPermission(toolCallId, allowAlways.optionId) : undefined}
+            onDeny={() => acp.replyPermission(toolCallId, reject?.optionId)}
           />
         );
       })}

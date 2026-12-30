@@ -1,6 +1,6 @@
 # Why opening a conversation waits for the agent
 
-Status: partially applied. [patches/@hafbit__react-acp@0.1.9.patch](../../patches/@hafbit__react-acp@0.1.9.patch) selects the conversation before `session/load` returns, and calls `session/resume` when this page already holds the transcript and the agent advertises resume. An agent without resume still replays on the first open.
+Status: applied. [use-acp-runtime.ts](../../apps/example/src/acp/use-acp-runtime.ts) sets `activeSessionId` before awaiting `session/load` (and falls back to `session/resume` when the agent does not advertise `loadSession`), replacing the earlier `@hafbit/react-acp` patch.
 
 Researched 2026-10-21. Measurements are from the local relay on 127.0.0.1:8799 with `EXTERIOR_TRACE=1`.
 

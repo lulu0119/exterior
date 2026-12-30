@@ -273,8 +273,8 @@ async function assertSidebarResizes(page) {
   assert.equal(await page.locator('[data-slot="sidebar"]').first().getAttribute("data-state"), "expanded");
 }
 
-async function assertConversationRow(page) {
-  const title = await page.getByRole("button", { name: "Untitled conversation", exact: true }).evaluate((el) => {
+async function assertConversationRow(page, name) {
+  const title = await page.getByRole("button", { name, exact: true }).evaluate((el) => {
     const style = getComputedStyle(el);
     return {
       size: style.fontSize,
@@ -282,7 +282,7 @@ async function assertConversationRow(page) {
       fillsRow: el.getBoundingClientRect().width >= el.parentElement.getBoundingClientRect().width - 1,
     };
   });
-  const menu = await page.getByRole("button", { name: "Actions for Untitled conversation" }).evaluate((el) => {
+  const menu = await page.getByRole("button", { name: `Actions for ${name}` }).evaluate((el) => {
     const title = el.parentElement.querySelector("span");
     const icon = el.querySelector("svg");
     const titleBox = title.getBoundingClientRect();
@@ -373,9 +373,9 @@ try {
   await page.getByRole("button", { name: "Start a conversation", exact: true }).click();
   await expectVisible(page.getByRole("button", { name: "Explore this project", exact: true }));
   assert.equal(state.sessions[0].cwd, devices[0].workingDirectory);
-  await expectVisible(page.getByRole("button", { name: "Untitled conversation", exact: true }));
+  await expectVisible(page.getByRole("button", { name: "Project overview", exact: true }));
   await shot(page, "chat-empty-desktop");
-  await assertConversationRow(page);
+  await assertConversationRow(page, "Project overview");
   await page.getByRole("button", { name: "Explore this project", exact: true }).click();
   const input = page.getByRole("textbox", { name: "Message input" });
   assert.match(await input.inputValue(), /Explore the project/);

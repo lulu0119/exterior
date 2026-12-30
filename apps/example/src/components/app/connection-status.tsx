@@ -1,4 +1,4 @@
-import type { AcpConnectionStatus } from "@hafbit/react-acp";
+import type { AcpConnectionStatus } from "@/acp/use-acp-runtime";
 import { cn } from "cn";
 
 export const connectionLabels: Record<AcpConnectionStatus, string> = {
