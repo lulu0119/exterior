@@ -19,13 +19,16 @@ pub fn open(app: &AppHandle) {
     }
     // The page draws the sidebar to the top edge. On macOS the traffic lights sit in
     // that corner, so the title bar is an overlay and its title is hidden.
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("Exterior")
         .inner_size(960.0, 680.0)
         .min_inner_size(760.0, 520.0);
     #[cfg(target_os = "macos")]
     {
-        window = window.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
+        window = window
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true);
     }
     let _ = window.build();
 }
@@ -84,8 +87,14 @@ pub fn drag(window: &tauri::WebviewWindow) {
         return;
     };
     // The call arrives after mouseDown has returned, so the original event no longer drags.
-    let flags = current.as_ref().map(|event| event.modifierFlags()).unwrap_or(NSEventModifierFlags(0));
-    let timestamp = current.as_ref().map(|event| event.timestamp()).unwrap_or(0.0);
+    let flags = current
+        .as_ref()
+        .map(|event| event.modifierFlags())
+        .unwrap_or(NSEventModifierFlags(0));
+    let timestamp = current
+        .as_ref()
+        .map(|event| event.timestamp())
+        .unwrap_or(0.0);
     let Some(event) = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
         NSEventType::LeftMouseDown,
         ns_window.convertPointFromScreen(NSEvent::mouseLocation()),

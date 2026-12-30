@@ -2,6 +2,7 @@
 
 Every `adr/NNNN-slug.md` is listed here, newest first. Superseded entries stay for history. A new ADR adds its line in the same change.
 
+- [0033 The daemon is Rust inside the desktop app](adr/0033-the-daemon-is-rust-inside-the-desktop-app.md) — accepted. `crates/exterior-core` and `crates/exterior-cli` implement the daemon and CLI in Rust and run in-process inside the Tauri desktop app; removes `packages/gateway`, `packages/contract`, and Node SEA. Supersedes 0017 and 0018.
 - [0032 EAP ships Zod v4 schemas and conformance fixtures](adr/0032-eap-ships-zod-v4-schemas-and-conformance-fixtures.md) — accepted. `@exterioragentprotocol/sdk` unifies on Zod v4 and exports all EAP v1 wire/HTTP schemas plus `schema/eap-v1.schema.json` and `conformance/fixtures.json`. Amends 0024.
 - [0031 A command is an argument array, never a line the CLI splits](adr/0031-a-command-is-an-argument-array.md) — accepted. `exterior agent add --name N -- COMMAND [ARG...]` stores each argument as the shell delivered it; the desktop window splits a pasted line and sends an array. Amends 0009.
 - [0030 A web app serves MCP tools through the relay](adr/0030-a-web-app-serves-mcp-through-the-relay.md) — accepted. A client opens an MCP endpoint, serves it over a ticketed MCP socket, and gives the agent the relay's address with a bearer token as an ACP `http` MCP server; the relay ends Streamable HTTP per MCP session and answers unanswered calls when the socket closes. The stable ACP path until agents support MCP-over-ACP.
@@ -16,8 +17,8 @@ Every `adr/NNNN-slug.md` is listed here, newest first. Superseded entries stay f
 - [0021 A web app registers itself, or names itself by its own document](adr/0021-a-web-app-registers-itself.md) — superseded by 0028.
 - [0020 Removing a device deletes the daemon tokens stamped with its id](adr/0020-removing-a-device-deletes-its-tokens.md) — superseded by 0026.
 - [0019 A device keeps its id through signing out, and is online once](adr/0019-a-device-keeps-its-id-and-one-connection.md) — accepted, amended by 0026. One id per relay survives sign-out; the newest connection wins and both sides heartbeat.
-- [0018 The desktop app is a Tauri tray that runs the daemon](adr/0018-the-desktop-app-is-a-tauri-tray.md) — accepted. The tray owns one `exterior daemon` child per sign-in and talks to it only through JSON commands.
-- [0017 The daemon ships as one executable](adr/0017-the-daemon-ships-as-one-executable.md) — accepted. One file per platform via `node --build-sea`; install.sh, Homebrew, Scoop, and winget point at GitHub Releases.
+- [0018 The desktop app is a Tauri tray that runs the daemon](adr/0018-the-desktop-app-is-a-tauri-tray.md) — superseded by 0033.
+- [0017 The daemon ships as one executable](adr/0017-the-daemon-ships-as-one-executable.md) — superseded by 0033.
 - [0016 A command resolves to one file, and a device has its own working directory](adr/0016-resolve-commands-and-device-working-directory.md) — accepted. Resolve once; `.cmd`/`.bat` go through cmd.exe with dangerous arguments refused; stopping ends the whole process tree.
 - [0015 Product name: Exterior](adr/0015-product-name-exterior.md) — accepted. The total rename; supersedes 0004.
 - [0014 Tokens are told apart by the client they were issued to](adr/0014-tokens-are-told-apart-by-client.md) — superseded by 0026.

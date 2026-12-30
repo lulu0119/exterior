@@ -1,29 +1,37 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod autostart;
-mod cli;
-mod daemons;
 mod menu;
 mod tray;
 mod window;
 
-use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader};
+use std::collections::BTreeMap;
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::Arc;
 
+use exterior_core::auth::{
+    http_client, parse_relay_url, revoke_refresh_token, sign_in_device, AuthError, DeviceCodePrompt,
+};
+use exterior_core::config::{
+    edit_gateway_config, expand_and_resolve_path, read_gateway_config, remove_agents_from_list,
+    usable_working_directory, working_directory_info, AgentSummary, WorkingDirectoryInfo,
+};
+use exterior_core::protocol::is_valid_env_name;
+use exterior_core::registry::{add_configured_agent, search_registry_types};
+use exterior_core::storage::ExteriorPaths;
+use exterior_core::supervisor::{RelayView, Supervisor};
+use exterior_core::DEFAULT_CLIENT_ID;
 use serde::Deserialize;
+use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use tauri_plugin_opener::OpenerExt;
+use tokio::sync::{watch, Mutex};
 
-use daemons::{Daemons, RelayView};
-
-/// Set when the desktop shows no tray: the window is then the app, and closing it quits.
 pub struct WindowIsTheApp(pub bool);
 
-/// Set while a window close is destroying the webview, so that close is not taken as quitting.
 pub struct SuppressExit(AtomicBool);
 
 impl SuppressExit {
@@ -39,44 +47,93 @@ impl SuppressExit {
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Default)]
-struct SignIn(Mutex<Option<Child>>);
-
-pub fn state_directory() -> PathBuf {
-    std::env::home_dir()
-        .unwrap_or_default()
-        .join(".local")
-        .join("state")
-        .join("exterior")
+struct SignInState {
+    next_id: u64,
+    active_id: Option<u64>,
+    cancel: Option<watch::Sender<bool>>,
 }
 
-/// The daemons' stderr, for finding out later why one failed. Truncated past 5 MB.
-pub fn log_file() -> Option<File> {
-    let path = state_directory().join("desktop.log");
-    std::fs::create_dir_all(state_directory()).ok()?;
-    let fresh = std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() > 5_000_000);
-    OpenOptions::new()
-        .create(true)
-        .append(!fresh)
-        .write(true)
-        .truncate(fresh)
-        .open(path)
-        .ok()
+#[derive(Default)]
+struct SignInSlot(Mutex<SignInState>);
+
+impl SignInSlot {
+    async fn start(&self, cancel: watch::Sender<bool>) -> u64 {
+        let mut state = self.0.lock().await;
+        if let Some(prev) = state.cancel.replace(cancel) {
+            let _ = prev.send(true);
+        }
+        state.next_id = state.next_id.saturating_add(1);
+        state.active_id = Some(state.next_id);
+        state.next_id
+    }
+
+    async fn finish(&self, id: u64) -> bool {
+        let mut state = self.0.lock().await;
+        if state.active_id != Some(id) {
+            return false;
+        }
+        state.active_id = None;
+        state.cancel = None;
+        true
+    }
+
+    async fn cancel(&self) {
+        let mut state = self.0.lock().await;
+        state.active_id = None;
+        if let Some(prev) = state.cancel.take() {
+            let _ = prev.send(true);
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NewAgentInput {
+    agent_type: Option<String>,
+    command: Option<Vec<String>>,
+    name: Option<String>,
+    env: Vec<(String, String)>,
+}
+
+pub fn state_directory() -> PathBuf {
+    ExteriorPaths::default_home().state_dir()
+}
+
+fn append_desktop_log(relay: &str, line: &str) {
+    let entry = format!("[{relay}] {line}");
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = state_directory();
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let path = dir.join("desktop.log");
+        let fresh = std::fs::metadata(&path).is_ok_and(|m| m.len() > 5_000_000);
+        if let Ok(mut file) = OpenOptions::new()
+            .create(true)
+            .append(!fresh)
+            .write(true)
+            .truncate(fresh)
+            .open(path)
+        {
+            let _ = writeln!(file, "{entry}");
+        }
+    });
 }
 
 pub fn quit(app: &AppHandle) {
     if QUITTING.swap(true, Ordering::SeqCst) {
         return;
     }
-    let app = app.clone();
-    std::thread::spawn(move || {
-        app.state::<Daemons>().stop_all();
-        app.exit(0);
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        handle.state::<Arc<Supervisor>>().stop_all().await;
+        handle.exit(0);
     });
 }
 
 #[tauri::command]
-fn relays(daemons: State<Daemons>) -> Vec<RelayView> {
-    daemons.views()
+async fn relays(supervisor: State<'_, Arc<Supervisor>>) -> Result<Vec<RelayView>, String> {
+    Ok(supervisor.views().await)
 }
 
 #[tauri::command]
@@ -85,163 +142,167 @@ fn device_name() -> String {
 }
 
 #[tauri::command]
-async fn agents() -> Result<serde_json::Value, String> {
-    cli::run_json(&["agent", "list", "--json"])
-}
-
-/// The directory sessions work in, and whether the person chose it.
-#[tauri::command]
-async fn working_directory() -> Result<serde_json::Value, String> {
-    cli::run_json(&["config", "get", "working-directory", "--json"])
-}
-
-/// Writes the directory the person picked in the window's folder dialog.
-#[tauri::command]
-async fn set_working_directory(directory: String) -> Result<(), String> {
-    cli::run(&["config", "set", "working-directory", &directory]).map(|_| ())
-}
-
-/// Undoes a choice made before, so sessions work in the device's own directory again.
-#[tauri::command]
-async fn reset_working_directory() -> Result<(), String> {
-    cli::run(&["config", "unset", "working-directory"]).map(|_| ())
+async fn agents(supervisor: State<'_, Arc<Supervisor>>) -> Result<Value, String> {
+    let config = read_gateway_config(supervisor.paths()).map_err(|e| e.to_string())?;
+    let items: Vec<AgentSummary> = config.agents.into_iter().map(AgentSummary::from).collect();
+    Ok(json!({ "agents": items }))
 }
 
 #[tauri::command]
-async fn agent_types() -> Result<serde_json::Value, String> {
-    cli::run_json(&["registry", "search", "--json"])
+async fn working_directory(
+    supervisor: State<'_, Arc<Supervisor>>,
+) -> Result<WorkingDirectoryInfo, String> {
+    let paths = supervisor.paths();
+    let config = read_gateway_config(paths).map_err(|e| e.to_string())?;
+    Ok(working_directory_info(paths, &config))
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct NewAgent {
-    agent_type: Option<String>,
-    /// A program and its arguments, one entry each. They reach the CLI after `--` and are not split again.
-    command: Option<Vec<String>>,
-    name: Option<String>,
-    env: Vec<(String, String)>,
-}
-
-/// A running daemon picks the change up from the configuration file.
 #[tauri::command]
-async fn add_agent(agent: NewAgent) -> Result<(), String> {
-    let mut args: Vec<String> = vec!["agent".into(), "add".into()];
-    if let Some(name) = agent.name.filter(|name| !name.trim().is_empty()) {
-        args.extend(["--name".into(), name]);
-    }
-    for (key, value) in agent.env {
-        args.extend(["--env".into(), format!("{key}={value}")]);
-    }
-    match (agent.agent_type, agent.command) {
-        (Some(agent_type), None) => args.push(agent_type),
-        (None, Some(command)) if !command.is_empty() => {
-            args.push("--".into());
-            args.extend(command);
+async fn set_working_directory(
+    supervisor: State<'_, Arc<Supervisor>>,
+    directory: String,
+) -> Result<(), String> {
+    let paths = supervisor.paths();
+    let resolved = expand_and_resolve_path(paths, &directory).map_err(|e| e.to_string())?;
+    let usable = usable_working_directory(&resolved)?;
+    edit_gateway_config(paths, |cfg| {
+        cfg.working_directory = Some(usable);
+        Ok(())
+    })
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn reset_working_directory(supervisor: State<'_, Arc<Supervisor>>) -> Result<(), String> {
+    edit_gateway_config(supervisor.paths(), |cfg| {
+        cfg.working_directory = None;
+        Ok(())
+    })
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn agent_types(supervisor: State<'_, Arc<Supervisor>>) -> Result<Value, String> {
+    Ok(json!({
+        "types": search_registry_types(supervisor.paths(), None).await?
+    }))
+}
+
+#[tauri::command]
+async fn add_agent(
+    supervisor: State<'_, Arc<Supervisor>>,
+    agent: NewAgentInput,
+) -> Result<(), String> {
+    let mut env = BTreeMap::new();
+    for (k, v) in agent.env {
+        if !is_valid_env_name(&k) {
+            return Err(format!("Environment variable \"{k}\" is not a valid name."));
         }
-        _ => return Err("Choose an agent type or enter a command.".into()),
+        env.insert(k, v);
     }
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    cli::run(&args).map(|_| ())
+    add_configured_agent(
+        supervisor.paths(),
+        agent.agent_type,
+        agent.command,
+        agent.name,
+        env,
+    )
+    .await?;
+    Ok(())
 }
 
 #[tauri::command]
-async fn remove_agent(name: String) -> Result<(), String> {
-    cli::run(&["agent", "remove", &name]).map(|_| ())
+async fn remove_agent(supervisor: State<'_, Arc<Supervisor>>, name: String) -> Result<(), String> {
+    edit_gateway_config(supervisor.paths(), |cfg| {
+        cfg.agents = remove_agents_from_list(&cfg.agents, &[name])?;
+        Ok(())
+    })
+    .map_err(|e| e.to_string())
 }
 
-/// Runs `exterior login --json` and forwards its lines as `sign-in` events. The browser
-/// opens on the code page; the window shows the code to compare.
 #[tauri::command]
-fn sign_in(app: AppHandle, state: State<SignIn>, relay: String) -> Result<(), String> {
-    let mut current = state.0.lock().unwrap();
-    if let Some(mut previous) = current.take() {
-        let _ = previous.kill();
-    }
-    let mut child = cli::command(["login", "--relay", &relay, "--json"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("Could not start exterior: {error}"))?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    *current = Some(child);
-    drop(current);
-    std::thread::spawn(move || {
-        let mut finished = false;
-        if let Some(stdout) = stdout {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) else {
-                    continue;
-                };
-                match event["event"].as_str() {
-                    Some("code") => {
-                        if let Some(url) = event["verificationUri"].as_str() {
-                            let _ = app.opener().open_url(url, None::<&str>);
-                        }
-                    }
-                    Some("signed-in") => {
-                        finished = true;
-                        let _ = app.state::<Daemons>().reconcile(&app);
-                    }
-                    Some("failed") => finished = true,
-                    _ => {}
-                }
-                let _ = app.emit("sign-in", event);
-            }
-        }
-        if !finished {
-            // Cancelled, or exterior refused before it began, such as an address that is not a relay.
-            // The first line says why; progress lines and the CLI's pointer to --help do not.
-            let reason = stderr
-                .map(|stderr| {
-                    BufReader::new(stderr)
-                        .lines()
-                        .map_while(Result::ok)
-                        .find(|line| {
-                            !line.trim().is_empty()
-                                && !line.starts_with("Signing in to ")
-                                && !line.starts_with("Run `exterior")
-                        })
-                        .unwrap_or_default()
-                })
-                .unwrap_or_default();
-            let _ = app.emit(
+async fn sign_in(
+    app: AppHandle,
+    supervisor: State<'_, Arc<Supervisor>>,
+    slot: State<'_, SignInSlot>,
+    relay: String,
+) -> Result<(), String> {
+    let origin = parse_relay_url(&relay).map_err(|e| e.to_string())?;
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let sign_in_id = slot.start(cancel_tx).await;
+    let paths = supervisor.paths().clone();
+    let sup = supervisor.inner().clone();
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let code_handle = handle.clone();
+        let on_code = Arc::new(move |p: DeviceCodePrompt| {
+            let _ = code_handle
+                .opener()
+                .open_url(&p.verification_uri, None::<&str>);
+            let _ = code_handle.emit(
                 "sign-in",
-                serde_json::json!({ "event": "ended", "message": reason }),
+                json!({
+                    "event": "code",
+                    "relayUrl": p.relay_url,
+                    "verificationUri": p.verification_uri,
+                    "userCode": p.user_code,
+                    "expiresAt": p.expires_at,
+                }),
             );
+        });
+        let result = sign_in_device(&paths, &origin, DEFAULT_CLIENT_ID, cancel_rx, on_code).await;
+        if !handle.state::<SignInSlot>().finish(sign_in_id).await {
+            return;
         }
-        app.state::<SignIn>().0.lock().unwrap().take();
+        let payload = match result {
+            Ok(_) => {
+                let _ = sup.reconcile().await;
+                json!({ "event": "signed-in", "relayUrl": origin })
+            }
+            Err(AuthError::Cancelled) => json!({ "event": "ended", "message": "" }),
+            Err(err) => {
+                json!({ "event": "failed", "relayUrl": origin, "message": err.to_string() })
+            }
+        };
+        let _ = handle.emit("sign-in", payload);
     });
     Ok(())
 }
 
 #[tauri::command]
-fn cancel_sign_in(state: State<SignIn>) {
-    if let Some(mut child) = state.0.lock().unwrap().take() {
-        let _ = child.kill();
+async fn cancel_sign_in(slot: State<'_, SignInSlot>) -> Result<(), String> {
+    slot.cancel().await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn sign_out(supervisor: State<'_, Arc<Supervisor>>, relay: String) -> Result<(), String> {
+    let origin = parse_relay_url(&relay).map_err(|e| e.to_string())?;
+    supervisor.stop(&origin, true).await;
+    let paths = supervisor.paths();
+    if let (Ok(Some(s)), Ok(client)) = (paths.read_sign_in(&origin), http_client()) {
+        let _ = revoke_refresh_token(client, &s.relay_url, &s.client_id, &s.refresh_token).await;
     }
+    paths.remove_sign_in(&origin).map_err(|e| e.to_string())?;
+    let _ = supervisor.inner().reconcile().await;
+    Ok(())
 }
 
 #[tauri::command]
-async fn sign_out(app: AppHandle, relay: String) -> Result<(), String> {
-    let daemons = app.state::<Daemons>();
-    daemons.stop(&app, &relay, true);
-    let result = cli::run(&["logout", "--relay", &relay]).map(|_| ());
-    let _ = daemons.reconcile(&app);
-    result
-}
-
-#[tauri::command]
-fn start_daemon(app: AppHandle, daemons: State<Daemons>, relay: String) {
-    daemons.start(&app, &relay);
+async fn start_daemon(supervisor: State<'_, Arc<Supervisor>>, relay: String) -> Result<(), String> {
+    let origin = parse_relay_url(&relay).map_err(|e| e.to_string())?;
+    supervisor.inner().start(origin).await;
+    Ok(())
 }
 
 #[tauri::command]
 fn drag_window(app: AppHandle) {
     #[cfg(target_os = "macos")]
-    if let Some(window) = app.get_webview_window("main") {
-        window::drag(&window);
+    if let Some(w) = app.get_webview_window("main") {
+        window::drag(&w);
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
 }
 
 #[tauri::command]
@@ -251,13 +312,18 @@ fn open_url(app: AppHandle, url: String) -> Result<(), String> {
     }
     app.opener()
         .open_url(url, None::<&str>)
-        .map_err(|error| error.to_string())
+        .map_err(|e| e.to_string())
 }
 
 fn main() {
+    exterior_core::ensure_crypto_provider();
+    let supervisor = Supervisor::new(
+        ExteriorPaths::default_home(),
+        device_name(),
+        Arc::new(append_desktop_log),
+    );
     let builder = tauri::Builder::default()
-        // First, so a second launch only opens the window of the running one.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             window::open(app)
         }))
         .plugin(tauri_plugin_opener::init())
@@ -269,8 +335,8 @@ fn main() {
     ));
     #[allow(unused_mut)]
     let mut app = builder
-        .manage(Daemons::default())
-        .manage(SignIn::default())
+        .manage(supervisor)
+        .manage(SignInSlot::default())
         .manage(SuppressExit(AtomicBool::new(false)))
         .invoke_handler(tauri::generate_handler![
             relays,
@@ -289,8 +355,8 @@ fn main() {
             open_url,
             drag_window
         ])
-        .on_menu_event(|app, event| {
-            if event.id().as_ref() == "app-quit" {
+        .on_menu_event(|app, e| {
+            if e.id().as_ref() == "app-quit" {
                 quit(app);
             }
         })
@@ -298,20 +364,27 @@ fn main() {
             let handle = app.handle().clone();
             let window_is_the_app = !window::tray_is_shown();
             app.manage(WindowIsTheApp(window_is_the_app));
-            // Before the tray, whose Start at Login item reads the setting once.
             autostart::first_run(&handle);
             if !window_is_the_app {
                 tray::build(&handle)?;
             }
             menu::install(&handle)?;
-            let daemons = app.state::<Daemons>().inner().clone();
-            std::thread::spawn(move || {
-                if let Err(message) = daemons.reconcile(&handle) {
-                    let _ = handle.emit("app-error", message);
+
+            let sup = app.state::<Arc<Supervisor>>().inner().clone();
+            let mut rx = sup.subscribe();
+            let ev_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                while let Ok(views) = rx.recv().await {
+                    tray::show(&ev_handle, &views);
+                    let _ = ev_handle.emit("relays-changed", &views);
                 }
             });
-            // Started at login, the app waits in the tray; opened by the person, it shows itself.
-            if window_is_the_app || !std::env::args().any(|arg| arg == "--autostart") {
+            tauri::async_runtime::spawn(async move {
+                if let Err(msg) = sup.reconcile().await {
+                    append_desktop_log("desktop", &msg);
+                }
+            });
+            if window_is_the_app || !std::env::args().any(|a| a == "--autostart") {
                 window::open(app.handle());
             }
             Ok(())
@@ -319,19 +392,12 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("build the Exterior app");
 
-    // Started at login, the app waits in the tray and stays out of the Dock. Any
-    // other launch opens a window, so it starts as a normal app and keeps the
-    // system's own launch activation and Dock tile. This must run between build
-    // and run: afterwards the policy is a runtime transition, which macOS
-    // applies unreliably.
     #[cfg(target_os = "macos")]
-    if std::env::args().any(|arg| arg == "--autostart") {
+    if std::env::args().any(|a| a == "--autostart") {
         app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     }
 
     app.run(|app, event| match event {
-        // The runtime exits when the last window is destroyed. With a tray, closing the window
-        // is not quitting, so that exit is declined.
         RunEvent::WindowEvent {
             label,
             event: tauri::WindowEvent::CloseRequested { .. },

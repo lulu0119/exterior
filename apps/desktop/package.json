@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node scripts/prepare-sidecar.mjs && tauri dev",
-    "bundle": "node scripts/prepare-sidecar.mjs && tauri build",
+    "dev": "tauri dev",
+    "bundle": "tauri build",
     "vite": "vite",
     "build": "tsc --noEmit -p tsconfig.json && vite build",
     "test": "tsc --noEmit -p tsconfig.json && vitest run"
