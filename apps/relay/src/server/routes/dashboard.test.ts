@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { test } from "vitest";
 import type { DeviceMessage } from "@exterioragentprotocol/sdk";
+import { test } from "vitest";
 import type { DashboardData } from "../../shared/account-web.js";
 import { openSignedInRelay } from "../testing.js";
 
@@ -15,7 +15,7 @@ test("the dashboard asks a signed-out account to sign in", async () => {
   assert.equal(data.status, 401);
 });
 
-test("a signed-in account sees its own devices and connections", async () => {
+test("a signed-in account sees its own devices, connections, and initial grants", async () => {
   const { app, cookie, devices, registry, userId } = await openSignedInRelay(relayUrl);
   devices.record({ userId, deviceId: "device-studio-1", hostname: "studio" });
   devices.record({ userId: "someone-else", deviceId: "device-elsewhere", hostname: "elsewhere" });
@@ -29,6 +29,7 @@ test("a signed-in account sees its own devices and connections", async () => {
   const text = await home.text();
   assert.match(text, /id="props"/);
   assert.match(text, /device-studio-1/);
+  assert.match(text, /"grants":\[\]/);
   assert.doesNotMatch(text, /device-elsewhere/);
 
   const body = await readDashboard(app, cookie);
@@ -37,6 +38,7 @@ test("a signed-in account sees its own devices and connections", async () => {
     ["device-studio-1", "studio", true, 1],
   ]);
   assert.deepEqual(body.sessions, []);
+  assert.deepEqual(body.grants, []);
   daemon.close();
   other.close();
 });

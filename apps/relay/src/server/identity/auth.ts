@@ -1,13 +1,15 @@
 import { cimd } from "@better-auth/cimd";
 import { fetchClientMetadataResource } from "@better-auth/cimd/node";
 import { oauthDeviceAuthorization, oauthProvider, type ClientMetadataResourceFetch } from "@better-auth/oauth-provider";
+import { oauthProviderResourceClient } from "@better-auth/oauth-provider/resource-client";
+import { clientScope, deviceScope } from "@exterioragentprotocol/sdk";
 import { betterAuth } from "better-auth";
 import { getMigrations } from "better-auth/db/migration";
-import { exampleClient, exteriorDeviceClient } from "@exterior/contract";
-import { clientScope, deviceScope } from "@exterioragentprotocol/sdk";
+import { createDpopReplayStore } from "better-auth/oauth2";
 import { bearer, jwt } from "better-auth/plugins";
 import type Database from "better-sqlite3";
 import { createHash } from "node:crypto";
+import { exampleClient, exteriorDeviceClient } from "../constants.js";
 import { openDeviceSignIns } from "./device-sign-ins.js";
 
 export type ExteriorAuthConfig = {
@@ -16,7 +18,6 @@ export type ExteriorAuthConfig = {
   publicUrl: string;
   githubClientId: string;
   githubClientSecret: string;
-  /** How Client ID Metadata Documents are fetched. Tests pass their own; the default refuses private addresses. */
   fetchClientMetadataResource?: ClientMetadataResourceFetch;
 };
 
@@ -24,7 +25,18 @@ export async function openExteriorAuth(config: ExteriorAuthConfig) {
   const built = buildExteriorAuth(config);
   await migrateAuth(built.options);
   const deviceSignIns = await openDeviceSignIns(config.database);
-  return { ...built, auth: betterAuth(built.options), deviceSignIns };
+  const auth = betterAuth(built.options);
+  const context = await auth.$context;
+  const replayStore = createDpopReplayStore(context);
+  const resourceClient = oauthProviderResourceClient(auth).getActions();
+  return {
+    ...built,
+    database: config.database,
+    auth,
+    deviceSignIns,
+    replayStore,
+    resourceClient,
+  };
 }
 
 function buildExteriorAuth(config: ExteriorAuthConfig) {
@@ -49,19 +61,26 @@ function buildExteriorAuth(config: ExteriorAuthConfig) {
         consentPage: "/consent",
         scopes: ["openid", "profile", "email", "offline_access", clientScope, deviceScope],
         resources: [{ identifier: publicUrl, name: "Exterior", allowedScopes: [clientScope, deviceScope, "offline_access", "openid", "profile", "email"] }],
-        // Web apps and device software name themselves by a metadata document's URL (CIMD), or use a client an
-        // account registered; nobody registers anonymously. These shape the clients metadata documents become, and
-        // the relay keeps each to its own role (see guardAuthRequest).
         clientRegistrationDefaultScopes: [clientScope, "offline_access"],
         clientRegistrationAllowedScopes: [deviceScope],
         clientRegistrationDefaultResources: [publicUrl],
-        // Named here so the relay can find a refresh token's row by the token itself.
         storeTokens: { hash: hashToken },
+        storeClientSecret: { hash: hashToken },
       }),
       oauthDeviceAuthorization({
         verificationUri: "/device",
       }),
-      cimd({ fetchClientMetadataResource: withExteriorDocuments(config.fetchClientMetadataResource ?? fetchClientMetadataResource) }),
+      cimd({
+        fetchClientMetadataResource: withExteriorDocuments(config.fetchClientMetadataResource ?? fetchClientMetadataResource),
+        maxCacheEntries: 500,
+        metadataFetchPolicy: {
+          minimumFetchInterval: 1,
+          maximumConcurrentFetches: 16,
+          maximumConcurrentFetchesPerOrigin: 4,
+          maximumFetchesPerMinute: 120,
+          maximumFetchesPerOriginPerMinute: 30,
+        },
+      }),
     ],
   };
   return {
@@ -70,18 +89,12 @@ function buildExteriorAuth(config: ExteriorAuthConfig) {
     resource: publicUrl,
     issuer: `${publicUrl}/api/auth`,
     jwksUrl: `${publicUrl}/api/auth/jwks`,
-    /** The relay's protected resource metadata (RFC 9728), which names the authorization server. */
     resourceMetadataUrl: `${publicUrl}/.well-known/oauth-protected-resource`,
   };
 }
 
 const exteriorDocuments = new Map<string, object>([exteriorDeviceClient, exampleClient].map((document) => [document.client_id, document]));
 
-/**
- * The relay knows the project's own metadata documents, Exterior's device software and Example, without fetching
- * them, so a relay without internet access still signs in Exterior devices and a development copy of Example.
- * Every other document is fetched.
- */
 function withExteriorDocuments(fetch: ClientMetadataResourceFetch): ClientMetadataResourceFetch {
   return (input, init) => {
     const known = exteriorDocuments.get(input instanceof Request ? input.url : String(input));
@@ -97,7 +110,6 @@ async function migrateAuth(options: Parameters<typeof getMigrations>[0]): Promis
 
 export type ExteriorAuth = Awaited<ReturnType<typeof openExteriorAuth>>;
 
-/** How a token is stored: SHA-256, base64url without padding. */
 export function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("base64url");
 }

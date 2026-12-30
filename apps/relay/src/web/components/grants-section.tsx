@@ -1,49 +1,23 @@
-import { AppWindowIcon, CircleAlertIcon } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
-import type { DeviceView, GrantedApp, LiveSessionInfo } from "../../shared/account-web.js";
 import { AgentIcon } from "@exterior/ui/agent-icon";
-import { AppIcon } from "./app-icon.js";
-import { RegisterAppDialog } from "./register-app-dialog.js";
 import { Alert, AlertDescription } from "@exterior/ui/alert";
 import { Button } from "@exterior/ui/button";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@exterior/ui/empty";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from "@exterior/ui/item";
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@exterior/ui/empty";
-import { Skeleton } from "@exterior/ui/skeleton";
 import { SectionHeading } from "@exterior/ui/section-heading";
+import { AppWindowIcon, CircleAlertIcon } from "lucide-react";
+import { useState } from "react";
+import type { DeviceView, GrantedApp, LiveSessionInfo } from "../../shared/account-web.js";
+import { redirectToSignIn } from "../session.js";
+import { AppIcon } from "./app-icon.js";
+import { RegisterAppDialog } from "./register-app-dialog.js";
 
-type Loaded = { state: "loading" } | { state: "error" } | { state: "ready"; apps: GrantedApp[] };
-
-export type Grants = { loaded: Loaded; load: () => Promise<void>; retry: () => void };
-
-/** The account's authorized apps. The dashboard loads them once: this section lists them, devices name the app using an agent. */
-export function useGrants(): Grants {
-  const [loaded, setLoaded] = useState<Loaded>({ state: "loading" });
-
-  const load = useCallback(async () => {
-    try {
-      const response = await fetch("/api/grants", { headers: { accept: "application/json" }, signal: AbortSignal.timeout(10_000) });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const body = (await response.json()) as { apps: GrantedApp[] };
-      setLoaded({ state: "ready", apps: body.apps });
-    } catch {
-      setLoaded((current) => (current.state === "ready" ? current : { state: "error" }));
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  return { loaded, load, retry: () => { setLoaded({ state: "loading" }); void load(); } };
-}
-
-export function GrantsSection({ grants, devices, sessions, agentIcons }: {
-  grants: Grants;
+export function GrantsSection({ apps, devices, sessions, agentIcons, onRevoked }: {
+  apps: GrantedApp[];
   devices: DeviceView[];
   sessions: LiveSessionInfo[];
   agentIcons: Record<string, string>;
+  onRevoked: (clientId: string) => Promise<void>;
 }) {
-  const { loaded, load } = grants;
   const [revoking, setRevoking] = useState("");
   const [problem, setProblem] = useState("");
   const hostnames = new Map(devices.map((device) => [device.id, device.hostname]));
@@ -57,8 +31,12 @@ export function GrantsSection({ grants, devices, sessions, agentIcons }: {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ clientId: app.clientId }),
       });
+      if (response.status === 401) {
+        redirectToSignIn("/");
+        return;
+      }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      await load();
+      await onRevoked(app.clientId);
     } catch {
       setProblem(`Could not revoke ${app.clientName}. Try again.`);
     } finally {
@@ -77,21 +55,7 @@ export function GrantsSection({ grants, devices, sessions, agentIcons }: {
           <AlertDescription>{problem}</AlertDescription>
         </Alert>
       ) : null}
-      {loaded.state === "loading" ? (
-        <div className="flex flex-col gap-2" aria-busy="true" aria-label="Loading apps">
-          {[0, 1].map((key) => <Skeleton key={key} className="h-16 rounded-xl" />)}
-        </div>
-      ) : loaded.state === "error" ? (
-        <Empty>
-          <EmptyHeader>
-            <EmptyMedia variant="icon"><CircleAlertIcon /></EmptyMedia>
-            <EmptyTitle>Couldn't load authorized apps</EmptyTitle>
-          </EmptyHeader>
-          <EmptyContent>
-            <Button variant="outline" onClick={grants.retry}>Try again</Button>
-          </EmptyContent>
-        </Empty>
-      ) : loaded.apps.length === 0 ? (
+      {apps.length === 0 ? (
         <Empty>
           <EmptyHeader>
             <EmptyMedia variant="icon"><AppWindowIcon /></EmptyMedia>
@@ -103,7 +67,7 @@ export function GrantsSection({ grants, devices, sessions, agentIcons }: {
         </Empty>
       ) : (
         <ItemGroup className="gap-0 border-y border-border">
-          {loaded.apps.map((app) => (
+          {apps.map((app) => (
             <Item
               key={app.clientId}
               role="listitem"
@@ -137,7 +101,6 @@ export function GrantsSection({ grants, devices, sessions, agentIcons }: {
   );
 }
 
-/** The agents an app has open right now, each with the device it runs on. */
 function InUse({ sessions, hostnames, agentIcons }: { sessions: LiveSessionInfo[]; hostnames: Map<string, string>; agentIcons: Record<string, string> }) {
   if (sessions.length === 0) return null;
   return (

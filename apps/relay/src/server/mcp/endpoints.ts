@@ -1,16 +1,20 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { parseJson, parseMcpFrame, type McpFrame, type McpSocketCloseReason } from "@exterioragentprotocol/sdk";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { ErrorCode, isJSONRPCErrorResponse, isJSONRPCRequest, isJSONRPCResultResponse, type JSONRPCMessage, type RequestId } from "@modelcontextprotocol/sdk/types.js";
+import {
+  ErrorCode,
+  isJSONRPCErrorResponse,
+  isJSONRPCRequest,
+  isJSONRPCResultResponse,
+  type JSONRPCMessage,
+  type RequestId,
+} from "@modelcontextprotocol/sdk/types.js";
 
 const ticketTtlMs = 60_000;
 
-/** The page's socket for one endpoint. */
 export type McpSocket = { send(frame: string): void; close(reason: McpSocketCloseReason | "invalid_message"): void };
-/** What the socket's handler tells the endpoints. */
 export type McpSocketLink = { frame(frame: string): void; closed(): void };
 
-/** `pending`: the agent's requests the page has not answered. */
 type Session = { transport: WebStandardStreamableHTTPServerTransport; pending: Set<RequestId> };
 
 type Endpoint = {
@@ -19,24 +23,14 @@ type Endpoint = {
   ticket: string;
   token: string;
   socket?: McpSocket;
-  /** One Streamable HTTP transport per MCP session, by `Mcp-Session-Id`. */
   sessions: Map<string, Session>;
   timer: ReturnType<typeof setTimeout>;
 };
 
-/**
- * MCP endpoints that web apps serve from their pages. The relay speaks MCP's Streamable HTTP to the agent and passes
- * each session's JSON-RPC messages to the page over its socket, never reading what a tool is asked or answers. An
- * endpoint lives as long as that socket.
- */
 export type McpEndpoints = {
-  /** A client opened an endpoint. The page dials `ticket` to serve it; an agent sends `token` as its bearer token. */
   open(input: { userId: string; clientId: string }): { ticket: string; token: string };
-  /** A page dialed a ticket. Dialing consumes it; undefined when it is used, expired or unknown. */
   acceptSocket(ticket: string, socket: McpSocket): McpSocketLink | undefined;
-  /** An agent's MCP request. Answered 404 unless `token` names an endpoint whose page is connected. */
   handle(token: string, request: Request): Promise<Response>;
-  /** The account revoked the client: its endpoints close with `revoked`. */
   revokeClient(input: { userId: string; clientId: string }): void;
 };
 
@@ -51,10 +45,14 @@ export function createMcpEndpoints(): McpEndpoints {
     endpoint.socket = undefined;
     const sessions = [...endpoint.sessions.values()];
     endpoint.sessions.clear();
-    // A call the page can no longer answer fails now, rather than leaving the agent waiting on a closed stream.
     for (const { transport, pending } of sessions) {
-      void Promise.all([...pending].map((id) => transport.send({ jsonrpc: "2.0", id, error: { code: ErrorCode.ConnectionClosed, message: "The page serving these tools closed." } }).catch(() => undefined)))
-        .then(() => transport.close());
+      void Promise.all(
+        [...pending].map((id) =>
+          transport
+            .send({ jsonrpc: "2.0", id, error: { code: ErrorCode.ConnectionClosed, message: "The page serving these tools closed." } })
+            .catch(() => undefined),
+        ),
+      ).then(() => transport.close());
     }
   }
 
@@ -113,9 +111,10 @@ export function createMcpEndpoints(): McpEndpoints {
           }
           const session = endpoint.sessions.get(frame.session);
           const message = frame.message as JSONRPCMessage;
-          if ((isJSONRPCResultResponse(message) || isJSONRPCErrorResponse(message)) && message.id !== undefined) session?.pending.delete(message.id);
+          if ((isJSONRPCResultResponse(message) || isJSONRPCErrorResponse(message)) && message.id !== undefined) {
+            session?.pending.delete(message.id);
+          }
           const options = frame.relatedRequestId === undefined ? undefined : { relatedRequestId: frame.relatedRequestId };
-          // The agent's request may be gone, cancelled or its session ended, by the time the page answers.
           session?.transport.send(message, options).catch(() => undefined);
         },
         closed() {
@@ -143,5 +142,8 @@ export function createMcpEndpoints(): McpEndpoints {
 }
 
 function notFound(): Response {
-  return Response.json({ code: "target_not_found", message: "No MCP endpoint is served here. The page that served it may have closed." }, { status: 404 });
+  return Response.json(
+    { code: "target_not_found", message: "No MCP endpoint is served here. The page that served it may have closed." },
+    { status: 404 },
+  );
 }

@@ -1,19 +1,5 @@
-import { cn } from "cn";
-import { ChevronDownIcon, CircleAlertIcon, KeyRoundIcon, LaptopIcon, PlusIcon, TerminalIcon } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
-import type { DashboardData, DeviceView, GrantedApp, LiveSessionInfo, SetupGuideData } from "../../shared/account-web.js";
 import { AgentIcon } from "@exterior/ui/agent-icon";
-import { DeviceIcon, platformName } from "../components/device-icon.js";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@exterior/ui/empty";
-import { AppIcon } from "../components/app-icon";
-import { GrantsSection, useGrants } from "../components/grants-section";
-import { ExteriorMark } from "@exterior/ui/exterior-mark";
-import { SectionHeading } from "@exterior/ui/section-heading";
-import { SetupGuide } from "../components/setup-guide";
-import { UserMenu } from "../components/user-menu";
 import { Alert, AlertDescription } from "@exterior/ui/alert";
-import { Button, buttonVariants } from "@exterior/ui/button";
-import { ButtonGroup, ButtonGroupSeparator } from "@exterior/ui/button-group";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -24,8 +10,23 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@exterior/ui/alert-dialog";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@exterior/ui/dialog";
+import { Button, buttonVariants } from "@exterior/ui/button";
+import { ButtonGroup, ButtonGroupSeparator } from "@exterior/ui/button-group";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@exterior/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@exterior/ui/dropdown-menu";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@exterior/ui/empty";
+import { ExteriorMark } from "@exterior/ui/exterior-mark";
+import { SectionHeading } from "@exterior/ui/section-heading";
+import { cn } from "cn";
+import { ChevronDownIcon, CircleAlertIcon, KeyRoundIcon, LaptopIcon, PlusIcon, TerminalIcon } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import type { DashboardData, DeviceView, GrantedApp, LiveSessionInfo, SetupGuideData } from "../../shared/account-web.js";
+import { AppIcon } from "../components/app-icon";
+import { DeviceIcon, platformName } from "../components/device-icon";
+import { GrantsSection } from "../components/grants-section";
+import { SetupGuide } from "../components/setup-guide";
+import { UserMenu } from "../components/user-menu";
+import { redirectToSignIn } from "../session";
 
 const refreshMs = 5000;
 
@@ -37,13 +38,12 @@ export function Dashboard({ initialData, guide }: { initialData: DashboardData; 
   const [removing, setRemoving] = useState<DeviceView | undefined>();
   const [removePending, setRemovePending] = useState(false);
   const [problem, setProblem] = useState("");
-  const grants = useGrants();
 
   const load = useCallback(async () => {
     try {
       const response = await fetch("/api/dashboard", { headers: { accept: "application/json" }, signal: AbortSignal.timeout(refreshMs) });
       if (response.status === 401) {
-        window.location.assign("/sign-in?next=%2F");
+        redirectToSignIn("/");
         return;
       }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -56,8 +56,34 @@ export function Dashboard({ initialData, guide }: { initialData: DashboardData; 
   }, []);
 
   useEffect(() => {
-    const timer = setInterval(() => void load(), refreshMs);
-    return () => clearInterval(timer);
+    let timer: ReturnType<typeof setInterval> | undefined;
+
+    function startPolling() {
+      if (timer || document.hidden) return;
+      timer = setInterval(() => void load(), refreshMs);
+    }
+
+    function stopPolling() {
+      if (!timer) return;
+      clearInterval(timer);
+      timer = undefined;
+    }
+
+    function handleVisibilityChange() {
+      if (document.hidden) {
+        stopPolling();
+      } else {
+        void load();
+        startPolling();
+      }
+    }
+
+    startPolling();
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      stopPolling();
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
   }, [load]);
 
   async function remove(device: DeviceView) {
@@ -69,6 +95,10 @@ export function Dashboard({ initialData, guide }: { initialData: DashboardData; 
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ deviceId: device.id }),
       });
+      if (response.status === 401) {
+        redirectToSignIn("/");
+        return;
+      }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       setData((current) => ({ ...current, devices: current.devices.filter((item) => item.id !== device.id) }));
       setRemoving(undefined);
@@ -78,6 +108,15 @@ export function Dashboard({ initialData, guide }: { initialData: DashboardData; 
     } finally {
       setRemovePending(false);
     }
+  }
+
+  async function handleGrantRevoked(clientId: string) {
+    setData((current) => ({
+      ...current,
+      grants: current.grants.filter((item) => item.clientId !== clientId),
+      sessions: current.sessions.filter((session) => session.clientId !== clientId),
+    }));
+    await load();
   }
 
   const online = data.devices.filter((device) => device.online).length;
@@ -122,11 +161,17 @@ export function Dashboard({ initialData, guide }: { initialData: DashboardData; 
               </EmptyHeader>
             </Empty>
           ) : (
-            <DeviceList devices={data.devices} sessions={data.sessions} apps={grants.loaded.state === "ready" ? grants.loaded.apps : []} agentIcons={data.agentIcons} onRemove={(device) => { setProblem(""); setRemoving(device); }} />
+            <DeviceList
+              devices={data.devices}
+              sessions={data.sessions}
+              apps={data.grants}
+              agentIcons={data.agentIcons}
+              onRemove={(device) => { setProblem(""); setRemoving(device); }}
+            />
           )}
         </section>
 
-        <GrantsSection grants={grants} devices={data.devices} sessions={data.sessions} agentIcons={data.agentIcons} />
+        <GrantsSection apps={data.grants} devices={data.devices} sessions={data.sessions} agentIcons={data.agentIcons} onRevoked={handleGrantRevoked} />
       </main>
 
       <AlertDialog open={removing !== undefined} onOpenChange={(open) => !open && !removePending && setRemoving(undefined)}>
@@ -260,7 +305,6 @@ function DeviceList({ devices, sessions, apps, agentIcons, onRemove }: {
 
 const stackLimit = 5;
 
-/** A device's agents as overlapping marks, and the apps using the device. */
 function AgentStack({ device, sessions, apps, agentIcons }: {
   device: DeviceView;
   sessions: LiveSessionInfo[];
@@ -295,7 +339,6 @@ function AgentStack({ device, sessions, apps, agentIcons }: {
   );
 }
 
-/** The apps with a session open on the device: their icons, and the name when there is one. */
 function InUseBy({ users, apps }: { users: string[]; apps: Map<string, GrantedApp> }) {
   const names = users.map((clientId) => apps.get(clientId)?.clientName ?? "An app");
   return (

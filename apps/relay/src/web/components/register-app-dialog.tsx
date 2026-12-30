@@ -1,19 +1,19 @@
-import { CircleAlertIcon, PlusIcon } from "lucide-react";
-import { useState, type FormEvent } from "react";
 import { Alert, AlertDescription } from "@exterior/ui/alert";
 import { Button } from "@exterior/ui/button";
 import { CopyButton } from "@exterior/ui/copy-button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@exterior/ui/dialog";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@exterior/ui/field";
 import { Input } from "@exterior/ui/input";
+import { CircleAlertIcon, PlusIcon } from "lucide-react";
+import { useState, type FormEvent } from "react";
 import type { AppRegistrationResponse } from "../../shared/account-web.js";
+import { redirectToSignIn } from "../session.js";
 
 const appSetupGuide = "https://github.com/lulu0119/exterior/blob/main/docs/app-setup.md";
 const clientIdGuide = "https://github.com/lulu0119/exterior/blob/main/packages/sdk/README.md#which-client-id";
 
 type Registered = { clientName: string; configuration: string };
 
-/** The same registration a coding assistant's setup link makes. */
 export function RegisterAppDialog() {
   const [open, setOpen] = useState(false);
   const [clientName, setClientName] = useState("");
@@ -25,7 +25,6 @@ export function RegisterAppDialog() {
   function changeOpen(next: boolean) {
     if (pending) return;
     setOpen(next);
-    // A finished registration starts the next one empty; an unfinished one keeps what was typed.
     if (!next && registered) {
       setRegistered(undefined);
       setClientName("");
@@ -45,7 +44,7 @@ export function RegisterAppDialog() {
         signal: AbortSignal.timeout(10_000),
       });
       if (response.status === 401) {
-        window.location.assign("/sign-in?next=%2F");
+        redirectToSignIn("/");
         return;
       }
       const body = (await response.json().catch(() => undefined)) as { config?: AppRegistrationResponse["config"]; message?: string } | undefined;
