@@ -413,9 +413,7 @@ export function ConnectView({
               aria-label="Choose an agent"
               value={selection}
               disabled={connectBusy}
-              onValueChange={(value) => {
-                if (typeof value === "string") setSelection(value);
-              }}
+              onValueChange={setSelection}
               className="gap-4"
             >
               {devices.map((device) => (

@@ -891,93 +891,91 @@ export function SettingsPanel({
                 </FieldDescription>
               </div>
 
-            <RadioGroup
-              aria-label="Website access"
-              value={settings.siteAccessMode}
-              disabled={accessBusy}
-              onValueChange={(value) => {
-                if (typeof value === "string") {
-                  void handleSiteAccessModeChange(value as SiteAccessMode);
-                }
-              }}
-            >
-              {SITE_ACCESS_OPTIONS.map((option) => (
-                <FieldLabel
-                  key={option.value}
-                  htmlFor={`site-access-${option.value}`}
-                  className="cursor-pointer"
-                >
-                  <Field orientation="horizontal">
-                    <FieldContent>
-                      <FieldTitle className="text-xs">{option.label}</FieldTitle>
-                      <FieldDescription className="text-xs">
-                        {option.description}
-                      </FieldDescription>
-                    </FieldContent>
-                    <RadioGroupItem
-                      id={`site-access-${option.value}`}
-                      value={option.value}
-                      variant="check"
-                    />
-                  </Field>
-                </FieldLabel>
-              ))}
-            </RadioGroup>
+              <RadioGroup
+                aria-label="Website access"
+                value={settings.siteAccessMode}
+                disabled={accessBusy}
+                onValueChange={(value) => void handleSiteAccessModeChange(value)}
+              >
+                {SITE_ACCESS_OPTIONS.map((option) => (
+                  <FieldLabel
+                    key={option.value}
+                    htmlFor={`site-access-${option.value}`}
+                    className="cursor-pointer"
+                  >
+                    <Field orientation="horizontal">
+                      <FieldContent>
+                        <FieldTitle className="text-xs">{option.label}</FieldTitle>
+                        <FieldDescription className="text-xs">
+                          {option.description}
+                        </FieldDescription>
+                      </FieldContent>
+                      <RadioGroupItem
+                        id={`site-access-${option.value}`}
+                        value={option.value}
+                        variant="check"
+                      />
+                    </Field>
+                  </FieldLabel>
+                ))}
+              </RadioGroup>
 
-            {accessMessage && <FieldError className="text-xs">{accessMessage}</FieldError>}
+              {accessMessage && <FieldError className="text-xs">{accessMessage}</FieldError>}
 
-            {settings.siteAccessMode === "allowed-sites" && (
-              <>
-                <Separator />
-                <div className="flex flex-col gap-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-foreground">Allowed websites</span>
-                    {activeTab && currentTabOriginPattern && !currentTabAlreadyGranted && (
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        disabled={accessBusy}
-                        onClick={() => void handleGrantCurrentSite()}
-                      >
-                        Allow {originPatternLabel(currentTabOriginPattern)}
-                      </Button>
+              {settings.siteAccessMode === "allowed-sites" && (
+                <>
+                  <Separator />
+                  <div className="flex flex-col gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-foreground">Allowed websites</span>
+                      {activeTab && currentTabOriginPattern && !currentTabAlreadyGranted && (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={accessBusy}
+                          onClick={() => void handleGrantCurrentSite()}
+                        >
+                          Allow {originPatternLabel(currentTabOriginPattern)}
+                        </Button>
+                      )}
+                    </div>
+
+                    {accessLoadError ? (
+                      <FieldError className="text-xs">{accessLoadError}</FieldError>
+                    ) : grantedAccess === null ? (
+                      <p className="text-xs text-muted-foreground">
+                        Checking browser permissions...
+                      </p>
+                    ) : grantedAccess.origins.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">
+                        No websites allowed yet. Open a site and click Allow to grant access.
+                      </p>
+                    ) : (
+                      <ItemGroup className="gap-2">
+                        {grantedAccess.origins.map((origin) => (
+                          <Item key={origin} variant="outline" size="xs" className="px-3">
+                            <ItemContent>
+                              <ItemTitle className="font-mono text-xs font-normal">
+                                {originPatternLabel(origin)}
+                              </ItemTitle>
+                            </ItemContent>
+                            <ItemActions>
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                disabled={accessBusy}
+                                onClick={() => void handleRevokeOrigin(origin)}
+                              >
+                                Remove
+                              </Button>
+                            </ItemActions>
+                          </Item>
+                        ))}
+                      </ItemGroup>
                     )}
                   </div>
-
-                  {accessLoadError ? (
-                    <FieldError className="text-xs">{accessLoadError}</FieldError>
-                  ) : grantedAccess === null ? (
-                    <p className="text-xs text-muted-foreground">Checking browser permissions...</p>
-                  ) : grantedAccess.origins.length === 0 ? (
-                    <p className="text-xs text-muted-foreground">
-                      No websites allowed yet. Open a site and click Allow to grant access.
-                    </p>
-                  ) : (
-                    <ItemGroup className="gap-2">
-                      {grantedAccess.origins.map((origin) => (
-                        <Item key={origin} variant="outline" size="xs" className="px-3">
-                          <ItemContent>
-                            <ItemTitle className="font-mono text-xs font-normal">
-                              {originPatternLabel(origin)}
-                            </ItemTitle>
-                          </ItemContent>
-                          <ItemActions>
-                            <Button
-                              size="xs"
-                              variant="outline"
-                              disabled={accessBusy}
-                              onClick={() => void handleRevokeOrigin(origin)}
-                            >
-                              Remove
-                            </Button>
-                          </ItemActions>
-                        </Item>
-                      ))}
-                    </ItemGroup>
-                  )}
-                </div>
-              </>
-            )}
+                </>
+              )}
             </FieldSet>
           </div>
 
@@ -992,44 +990,44 @@ export function SettingsPanel({
                 </FieldDescription>
               </div>
 
-            <RadioGroup
-              aria-label="Page control mode"
-              value={settings.browserMode}
-              onValueChange={(value) => {
-                if (typeof value === "string" && value !== settings.browserMode) {
-                  void onSaveSettings({ ...settings, browserMode: value as BrowserMode });
-                }
-              }}
-            >
-              {BROWSER_MODE_OPTIONS.map((option) => (
-                <FieldLabel
-                  key={option.value}
-                  htmlFor={`browser-mode-${option.value}`}
-                  className="cursor-pointer"
-                >
-                  <Field orientation="horizontal">
-                    <FieldContent>
-                      <FieldTitle className="text-xs">
-                        <span>{option.label}</span>
-                        {option.badge && (
-                          <Badge variant="secondary" className="text-[10px]">
-                            {option.badge}
-                          </Badge>
-                        )}
-                      </FieldTitle>
-                      <FieldDescription className="text-xs">
-                        {option.description}
-                      </FieldDescription>
-                    </FieldContent>
-                    <RadioGroupItem
-                      id={`browser-mode-${option.value}`}
-                      value={option.value}
-                      variant="check"
-                    />
-                  </Field>
-                </FieldLabel>
-              ))}
-            </RadioGroup>
+              <RadioGroup
+                aria-label="Page control mode"
+                value={settings.browserMode}
+                onValueChange={(value) => {
+                  if (value !== settings.browserMode) {
+                    void onSaveSettings({ ...settings, browserMode: value });
+                  }
+                }}
+              >
+                {BROWSER_MODE_OPTIONS.map((option) => (
+                  <FieldLabel
+                    key={option.value}
+                    htmlFor={`browser-mode-${option.value}`}
+                    className="cursor-pointer"
+                  >
+                    <Field orientation="horizontal">
+                      <FieldContent>
+                        <FieldTitle className="text-xs">
+                          <span>{option.label}</span>
+                          {option.badge && (
+                            <Badge variant="secondary" className="text-[10px]">
+                              {option.badge}
+                            </Badge>
+                          )}
+                        </FieldTitle>
+                        <FieldDescription className="text-xs">
+                          {option.description}
+                        </FieldDescription>
+                      </FieldContent>
+                      <RadioGroupItem
+                        id={`browser-mode-${option.value}`}
+                        value={option.value}
+                        variant="check"
+                      />
+                    </Field>
+                  </FieldLabel>
+                ))}
+              </RadioGroup>
             </FieldSet>
           </div>
 

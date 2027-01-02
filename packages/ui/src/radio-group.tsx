@@ -6,7 +6,10 @@ import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
 import { CheckCircle2Icon } from "lucide-react"
 
-function RadioGroup({ className, ...props }: RadioGroupPrimitive.Props) {
+function RadioGroup<Value = unknown>({
+  className,
+  ...props
+}: RadioGroupPrimitive.Props<Value>) {
   return (
     <RadioGroupPrimitive
       data-slot="radio-group"
