@@ -1,9 +1,13 @@
 import type { Device } from "@exterioragentprotocol/sdk/client";
+import { Alert, AlertDescription } from "@exterior/ui/alert";
 import { Button } from "@exterior/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@exterior/ui/collapsible";
 import { CopyButton } from "@exterior/ui/copy-button";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@exterior/ui/empty";
+import { Field, FieldContent, FieldDescription, FieldLabel, FieldTitle } from "@exterior/ui/field";
 import { Input } from "@exterior/ui/input";
 import { Label } from "@exterior/ui/label";
+import { RadioGroup, RadioGroupItem } from "@exterior/ui/radio-group";
 import { cn } from "cn";
 import {
   ArrowRightIcon,
@@ -391,11 +395,8 @@ export function ConnectView({
           )}
 
           {devicesPhase === "error" && (
-            <div
-              role="alert"
-              className="flex flex-col gap-3 rounded-xl border border-destructive/20 bg-destructive/5 p-4 text-xs"
-            >
-              <p className="text-destructive">{devicesError}</p>
+            <Alert variant="destructive" className="flex flex-col gap-3 p-4 text-xs">
+              <AlertDescription className="text-xs">{devicesError}</AlertDescription>
               {devices.length > 0 && (
                 <p className="text-muted-foreground">Showing the last loaded devices.</p>
               )}
@@ -404,11 +405,19 @@ export function ConnectView({
                   Try again
                 </Button>
               </div>
-            </div>
+            </Alert>
           )}
 
           {devices.length > 0 && (
-            <div role="radiogroup" aria-label="Choose an agent" className="flex flex-col gap-4">
+            <RadioGroup
+              aria-label="Choose an agent"
+              value={selection}
+              disabled={connectBusy}
+              onValueChange={(value) => {
+                if (typeof value === "string") setSelection(value);
+              }}
+              className="gap-4"
+            >
               {devices.map((device) => (
                 <div key={device.id} className="flex flex-col gap-2">
                   <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
@@ -422,56 +431,40 @@ export function ConnectView({
                   ) : (
                     device.agents.map((agent) => {
                       const value = pairOf(device.id, agent.name);
-                      const selected = selection === value;
+                      const id = `connect-agent-${device.id}-${agent.name}`;
                       return (
-                        <button
-                          key={value}
-                          type="button"
-                          role="radio"
-                          aria-checked={selected}
-                          disabled={connectBusy}
-                          onClick={() => setSelection(value)}
-                          className={cn(
-                            "flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors hover:bg-muted/50 disabled:cursor-not-allowed disabled:opacity-50",
-                            selected && "border-foreground/60 bg-muted/40",
-                          )}
-                        >
-                          <div className="flex min-w-0 flex-col">
-                            <span className="truncate text-sm font-medium">{agent.name}</span>
-                            <span className="truncate text-xs text-muted-foreground">
-                              {agent.agentType} · {device.workingDirectory}
-                            </span>
-                          </div>
-                          <span
-                            className={cn(
-                              "flex size-5 shrink-0 items-center justify-center rounded-full border transition-colors",
-                              selected
-                                ? "border-foreground bg-foreground text-background"
-                                : "border-border",
-                            )}
-                          >
-                            {selected && <CheckIcon className="size-3" />}
-                          </span>
-                        </button>
+                        <FieldLabel key={value} htmlFor={id} className="cursor-pointer">
+                          <Field orientation="horizontal">
+                            <FieldContent className="min-w-0">
+                              <FieldTitle className="w-full truncate">{agent.name}</FieldTitle>
+                              <FieldDescription className="truncate text-xs">
+                                {agent.agentType} · {device.workingDirectory}
+                              </FieldDescription>
+                            </FieldContent>
+                            <RadioGroupItem id={id} value={value} />
+                          </Field>
+                        </FieldLabel>
                       );
                     })
                   )}
                 </div>
               ))}
-            </div>
+            </RadioGroup>
           )}
 
           {devicesPhase === "ready" && !hasAgents && (
-            <div className="flex flex-col gap-2 rounded-xl border border-dashed p-4">
-              <h2 className="text-sm font-medium">
-                {devices.length === 0 ? "No devices online yet" : "Add an agent on your computer"}
-              </h2>
-              <p className="text-xs leading-5 text-muted-foreground">
-                {devices.length === 0
-                  ? "Open the Exterior desktop app or run `exterior daemon` on your computer, then click Refresh."
-                  : "Open the Exterior desktop app, add an ACP agent under Agents, then click Refresh."}
-              </p>
-            </div>
+            <Empty className="p-4 text-left">
+              <EmptyHeader className="items-start">
+                <EmptyTitle>
+                  {devices.length === 0 ? "No devices online yet" : "Add an agent on your computer"}
+                </EmptyTitle>
+                <EmptyDescription className="text-xs">
+                  {devices.length === 0
+                    ? "Open the Exterior desktop app or run `exterior daemon` on your computer, then click Refresh."
+                    : "Open the Exterior desktop app, add an ACP agent under Agents, then click Refresh."}
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
           )}
 
           {hasAgents && (

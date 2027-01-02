@@ -1,5 +1,5 @@
 {
-  "name": "@exterior/extension",
+  "name": "@exterior/chrome-extension",
   "version": "0.1.0",
   "private": true,
   "type": "module",

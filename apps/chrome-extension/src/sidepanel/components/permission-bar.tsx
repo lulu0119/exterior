@@ -1,5 +1,6 @@
 import { Badge } from "@exterior/ui/badge";
 import { Button } from "@exterior/ui/button";
+import { Item, ItemActions, ItemContent } from "@exterior/ui/item";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@exterior/ui/select";
 import {
   BookmarkPlusIcon,
@@ -170,25 +171,37 @@ export function PermissionBar({
       </div>
 
       {needsSiteGrant && boundTab && (
-        <div className="flex items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-xs">
-          <span className="truncate text-muted-foreground">
-            Access not allowed for {shortHost(boundTab.url)}
-          </span>
-          <Button size="xs" variant="outline" disabled={grantBusy} onClick={onGrantCurrentSite}>
-            {grantBusy ? "Allowing..." : "Allow"}
-          </Button>
-        </div>
+        <Item variant="muted" size="xs" className="flex-nowrap border-border px-3">
+          <ItemContent className="min-w-0">
+            <span className="truncate text-xs text-muted-foreground">
+              Access not allowed for {shortHost(boundTab.url)}
+            </span>
+          </ItemContent>
+          <ItemActions>
+            <Button size="xs" variant="outline" disabled={grantBusy} onClick={onGrantCurrentSite}>
+              {grantBusy ? "Allowing..." : "Allow"}
+            </Button>
+          </ItemActions>
+        </Item>
       )}
 
       {tabMismatch && activeTab && (
-        <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs">
-          <span className="truncate text-amber-800 dark:text-amber-300">
-            Locked · Active tab: {shortTabLabel(activeTab.url)}
-          </span>
-          <Button size="xs" variant="outline" onClick={onBindActiveTab}>
-            Switch
-          </Button>
-        </div>
+        <Item
+          variant="outline"
+          size="xs"
+          className="flex-nowrap border-amber-500/30 bg-amber-500/10 px-3"
+        >
+          <ItemContent className="min-w-0">
+            <span className="truncate text-xs text-amber-800 dark:text-amber-300">
+              Locked · Active tab: {shortTabLabel(activeTab.url)}
+            </span>
+          </ItemContent>
+          <ItemActions>
+            <Button size="xs" variant="outline" onClick={onBindActiveTab}>
+              Switch
+            </Button>
+          </ItemActions>
+        </Item>
       )}
 
       <div className="grid grid-cols-2 gap-2">

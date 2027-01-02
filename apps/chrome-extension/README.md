@@ -26,18 +26,18 @@ It gives your local coding agent (which already has access to your repositories 
 ## Build & Load in Chrome
 
 ```bash
-pnpm --filter @exterior/extension build
+pnpm --filter @exterior/chrome-extension build
 ```
 
 1. Open `chrome://extensions` in Chrome, Edge, or Arc.
 2. Enable **Developer mode**.
-3. Click **Load unpacked** and select `apps/extension/dist`.
+3. Click **Load unpacked** and select `apps/chrome-extension/dist`.
 4. Click the Exterior toolbar icon to open the Side Panel.
 5. Follow the Connect flow to register with your Relay URL, sign in, and pick a local agent.
 
 ## Development & Tests
 
 ```bash
-pnpm --filter @exterior/extension test
-pnpm --filter @exterior/extension build
+pnpm --filter @exterior/chrome-extension test
+pnpm --filter @exterior/chrome-extension build
 ```

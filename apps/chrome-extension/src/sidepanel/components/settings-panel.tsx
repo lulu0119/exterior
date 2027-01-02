@@ -10,9 +10,22 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@exterior/ui/dialog";
+import {
+  Field,
+  FieldContent,
+  FieldDescription,
+  FieldError,
+  FieldLabel,
+  FieldLegend,
+  FieldSet,
+  FieldTitle,
+} from "@exterior/ui/field";
 import { Input } from "@exterior/ui/input";
+import { Item, ItemActions, ItemContent, ItemGroup, ItemTitle } from "@exterior/ui/item";
 import { Label } from "@exterior/ui/label";
+import { RadioGroup, RadioGroupItem } from "@exterior/ui/radio-group";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@exterior/ui/select";
+import { Separator } from "@exterior/ui/separator";
 import { Switch } from "@exterior/ui/switch";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@exterior/ui/tabs";
 import { Textarea } from "@exterior/ui/textarea";
@@ -866,181 +879,192 @@ export function SettingsPanel({
           )}
         </TabsPanel>
 
-        <TabsPanel value="browser" className="flex flex-col gap-3">
-          <div className="flex flex-col gap-3 rounded-xl border p-4">
-            <div className="flex flex-col gap-1">
-              <p className="text-sm font-medium">Website access</p>
-              <p className="text-xs leading-5 text-muted-foreground">
-                Choose which websites Exterior is allowed to read.
-              </p>
-            </div>
+        <TabsPanel value="browser" className="flex flex-col gap-4">
+          <div className="rounded-xl border p-4">
+            <FieldSet className="gap-3">
+              <div className="flex flex-col gap-1">
+                <FieldLegend variant="label" className="mb-0">
+                  Website access
+                </FieldLegend>
+                <FieldDescription className="text-xs">
+                  Choose which websites Exterior is allowed to read.
+                </FieldDescription>
+              </div>
 
-            <div className="flex flex-col gap-2" role="radiogroup" aria-label="Website access">
-              {SITE_ACCESS_OPTIONS.map((option) => {
-                const selected = settings.siteAccessMode === option.value;
-                return (
-                  <button
-                    key={option.value}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    disabled={accessBusy}
-                    onClick={() => void handleSiteAccessModeChange(option.value)}
-                    className={cn(
-                      "flex cursor-pointer flex-col gap-1 rounded-lg border p-3 text-left transition-colors",
-                      selected
-                        ? "border-foreground/40 bg-muted/50"
-                        : "hover:bg-muted/30",
-                    )}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-foreground">{option.label}</span>
-                      {selected && (
-                        <CheckCircle2Icon className="size-3.5 shrink-0 text-foreground" />
-                      )}
-                    </div>
-                    <span className="text-xs leading-4 text-muted-foreground">
-                      {option.description}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+            <RadioGroup
+              aria-label="Website access"
+              value={settings.siteAccessMode}
+              disabled={accessBusy}
+              onValueChange={(value) => {
+                if (typeof value === "string") {
+                  void handleSiteAccessModeChange(value as SiteAccessMode);
+                }
+              }}
+            >
+              {SITE_ACCESS_OPTIONS.map((option) => (
+                <FieldLabel
+                  key={option.value}
+                  htmlFor={`site-access-${option.value}`}
+                  className="cursor-pointer"
+                >
+                  <Field orientation="horizontal">
+                    <FieldContent>
+                      <FieldTitle className="text-xs">{option.label}</FieldTitle>
+                      <FieldDescription className="text-xs">
+                        {option.description}
+                      </FieldDescription>
+                    </FieldContent>
+                    <RadioGroupItem id={`site-access-${option.value}`} value={option.value} />
+                  </Field>
+                </FieldLabel>
+              ))}
+            </RadioGroup>
 
-            {accessMessage && <p className="text-xs text-destructive">{accessMessage}</p>}
+            {accessMessage && <FieldError className="text-xs">{accessMessage}</FieldError>}
 
             {settings.siteAccessMode === "allowed-sites" && (
-              <div className="flex flex-col gap-2 border-t pt-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-foreground">Allowed websites</span>
-                  {activeTab && currentTabOriginPattern && !currentTabAlreadyGranted && (
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      disabled={accessBusy}
-                      onClick={() => void handleGrantCurrentSite()}
-                    >
-                      Allow {originPatternLabel(currentTabOriginPattern)}
-                    </Button>
+              <>
+                <Separator />
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-foreground">Allowed websites</span>
+                    {activeTab && currentTabOriginPattern && !currentTabAlreadyGranted && (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={accessBusy}
+                        onClick={() => void handleGrantCurrentSite()}
+                      >
+                        Allow {originPatternLabel(currentTabOriginPattern)}
+                      </Button>
+                    )}
+                  </div>
+
+                  {accessLoadError ? (
+                    <FieldError className="text-xs">{accessLoadError}</FieldError>
+                  ) : grantedAccess === null ? (
+                    <p className="text-xs text-muted-foreground">Checking browser permissions...</p>
+                  ) : grantedAccess.origins.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      No websites allowed yet. Open a site and click Allow to grant access.
+                    </p>
+                  ) : (
+                    <ItemGroup className="gap-2">
+                      {grantedAccess.origins.map((origin) => (
+                        <Item key={origin} variant="outline" size="xs" className="px-3">
+                          <ItemContent>
+                            <ItemTitle className="font-mono text-xs font-normal">
+                              {originPatternLabel(origin)}
+                            </ItemTitle>
+                          </ItemContent>
+                          <ItemActions>
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={accessBusy}
+                              onClick={() => void handleRevokeOrigin(origin)}
+                            >
+                              Remove
+                            </Button>
+                          </ItemActions>
+                        </Item>
+                      ))}
+                    </ItemGroup>
                   )}
                 </div>
-
-                {accessLoadError ? (
-                  <p className="text-xs text-destructive">{accessLoadError}</p>
-                ) : grantedAccess === null ? (
-                  <p className="text-xs text-muted-foreground">Checking browser permissions...</p>
-                ) : grantedAccess.origins.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">
-                    No websites allowed yet. Open a site and click Allow to grant access.
-                  </p>
-                ) : (
-                  <div className="flex flex-col gap-2">
-                    {grantedAccess.origins.map((origin) => (
-                      <div
-                        key={origin}
-                        className="flex items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-2"
-                      >
-                        <span className="truncate font-mono text-xs text-foreground">
-                          {originPatternLabel(origin)}
-                        </span>
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          disabled={accessBusy}
-                          onClick={() => void handleRevokeOrigin(origin)}
-                        >
-                          Remove
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+              </>
             )}
+            </FieldSet>
           </div>
 
-          <div className="flex flex-col gap-3 rounded-xl border p-4">
-            <div className="flex flex-col gap-1">
-              <p className="text-sm font-medium">Page control mode</p>
-              <p className="text-xs leading-5 text-muted-foreground">
-                Switch to Enhanced if a complex editor or button does not respond in Standard mode.
-              </p>
-            </div>
+          <div className="rounded-xl border p-4">
+            <FieldSet className="gap-3">
+              <div className="flex flex-col gap-1">
+                <FieldLegend variant="label" className="mb-0">
+                  Page control mode
+                </FieldLegend>
+                <FieldDescription className="text-xs">
+                  Switch to Enhanced if a complex editor or button does not respond in Standard mode.
+                </FieldDescription>
+              </div>
 
-            <div className="flex flex-col gap-2" role="radiogroup" aria-label="Page control mode">
-              {BROWSER_MODE_OPTIONS.map((option) => {
-                const selected = settings.browserMode === option.value;
-                return (
-                  <button
-                    key={option.value}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    onClick={() => {
-                      if (!selected) {
-                        void onSaveSettings({ ...settings, browserMode: option.value });
-                      }
-                    }}
-                    className={cn(
-                      "flex cursor-pointer flex-col gap-1 rounded-lg border p-3 text-left transition-colors",
-                      selected
-                        ? "border-foreground/40 bg-muted/50"
-                        : "hover:bg-muted/30",
-                    )}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-medium text-foreground">{option.label}</span>
+            <RadioGroup
+              aria-label="Page control mode"
+              value={settings.browserMode}
+              onValueChange={(value) => {
+                if (typeof value === "string" && value !== settings.browserMode) {
+                  void onSaveSettings({ ...settings, browserMode: value as BrowserMode });
+                }
+              }}
+            >
+              {BROWSER_MODE_OPTIONS.map((option) => (
+                <FieldLabel
+                  key={option.value}
+                  htmlFor={`browser-mode-${option.value}`}
+                  className="cursor-pointer"
+                >
+                  <Field orientation="horizontal">
+                    <FieldContent>
+                      <FieldTitle className="text-xs">
+                        <span>{option.label}</span>
                         {option.badge && (
                           <Badge variant="secondary" className="text-[10px]">
                             {option.badge}
                           </Badge>
                         )}
-                      </div>
-                      {selected && (
-                        <CheckCircle2Icon className="size-3.5 shrink-0 text-foreground" />
-                      )}
-                    </div>
-                    <span className="text-xs leading-4 text-muted-foreground">
-                      {option.description}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+                      </FieldTitle>
+                      <FieldDescription className="text-xs">
+                        {option.description}
+                      </FieldDescription>
+                    </FieldContent>
+                    <RadioGroupItem id={`browser-mode-${option.value}`} value={option.value} />
+                  </Field>
+                </FieldLabel>
+              ))}
+            </RadioGroup>
+            </FieldSet>
           </div>
 
-          <div className="flex items-center justify-between gap-4 rounded-xl border p-4">
-            <div className="flex flex-col gap-1">
-              <p className="text-sm font-medium">Approve read-only API requests</p>
-              <p className="text-xs leading-5 text-muted-foreground">
-                Ask before read-only requests when Browser policy is set to Approval. Individual
-                sites can override this.
-              </p>
-            </div>
-            <Switch
-              checked={settings.approveReads}
-              onCheckedChange={(checked) => {
-                permissions.setApproveReads(checked);
-                void onSaveSettings({ ...settings, approveReads: checked });
-              }}
-            />
-          </div>
+          <FieldLabel htmlFor="settings-approve-reads" className="cursor-pointer">
+            <Field orientation="horizontal" className="p-4!">
+              <FieldContent>
+                <FieldTitle>Approve read-only API requests</FieldTitle>
+                <FieldDescription className="text-xs">
+                  Ask before read-only requests when Browser policy is set to Approval. Individual
+                  sites can override this.
+                </FieldDescription>
+              </FieldContent>
+              <Switch
+                id="settings-approve-reads"
+                checked={settings.approveReads}
+                onCheckedChange={(checked) => {
+                  permissions.setApproveReads(checked);
+                  void onSaveSettings({ ...settings, approveReads: checked });
+                }}
+              />
+            </Field>
+          </FieldLabel>
 
-          <div className="flex flex-col gap-3 rounded-xl border p-4">
+          <Item variant="outline" className="flex-col items-stretch rounded-xl">
             <div className="flex items-center justify-between gap-4">
-              <div className="flex flex-col gap-1">
-                <p className="text-sm font-medium">Remembered session approvals</p>
+              <ItemContent>
+                <ItemTitle>Remembered session approvals</ItemTitle>
                 <p className="text-xs text-muted-foreground">
                   {sessionAllowKeys.length === 0
                     ? "No rules remembered in this session."
                     : `${sessionAllowKeys.length} remembered rule${sessionAllowKeys.length === 1 ? "" : "s"} active until revoked or closed.`}
                 </p>
-              </div>
+              </ItemContent>
               {sessionAllowKeys.length > 0 && (
-                <Button size="xs" variant="outline" onClick={() => permissions.clearSessionAllows()}>
-                  Revoke all
-                </Button>
+                <ItemActions>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => permissions.clearSessionAllows()}
+                  >
+                    Revoke all
+                  </Button>
+                </ItemActions>
               )}
             </div>
             {sessionAllowKeys.length > 0 && (
@@ -1052,7 +1076,7 @@ export function SettingsPanel({
                 ))}
               </div>
             )}
-          </div>
+          </Item>
         </TabsPanel>
       </Tabs>
 
@@ -1290,7 +1314,7 @@ const POLICY_ITEMS = [
 ];
 
 const READ_APPROVAL_ITEMS = [
-  { value: "inherit", label: "Use global Safety setting" },
+  { value: "inherit", label: "Use global Browser setting" },
   { value: "always", label: "Always ask for approval" },
   { value: "never", label: "Auto-allow reads on this site" },
 ];
