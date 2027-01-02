@@ -11,7 +11,7 @@ import {
   UnlockIcon,
   XIcon,
 } from "lucide-react";
-import type { TabSummary } from "@/browser/protocol";
+import type { BrowserMode, TabSummary } from "@/browser/protocol";
 import type { BrowserPermissionPolicy, LocalPermissionPolicy } from "@/sites/types";
 
 export type McpStatus = "disconnected" | "connecting" | "ready" | "unsupported" | "error";
@@ -46,17 +46,31 @@ function shortTabLabel(url: string): string {
   }
 }
 
+function shortHost(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
 export function PermissionBar({
   boundTab,
   activeTab,
   isCustomProfile,
   locked,
   mcpStatus,
+  browserMode,
+  enhancedAttached,
+  needsSiteGrant,
+  grantBusy,
   localPolicy,
   browserPolicy,
   sessionAllowCount,
   onToggleLock,
   onBindActiveTab,
+  onGrantCurrentSite,
+  onDetachEnhanced,
   onLocalPolicyChange,
   onBrowserPolicyChange,
   onClearSessionAllows,
@@ -68,11 +82,17 @@ export function PermissionBar({
   isCustomProfile: boolean;
   locked: boolean;
   mcpStatus: McpStatus;
+  browserMode: BrowserMode;
+  enhancedAttached: boolean;
+  needsSiteGrant: boolean;
+  grantBusy: boolean;
   localPolicy: LocalPermissionPolicy;
   browserPolicy: BrowserPermissionPolicy;
   sessionAllowCount: number;
   onToggleLock: () => void;
   onBindActiveTab: () => void;
+  onGrantCurrentSite: () => void;
+  onDetachEnhanced: () => void;
   onLocalPolicyChange: (policy: LocalPermissionPolicy) => void;
   onBrowserPolicyChange: (policy: BrowserPermissionPolicy) => void;
   onClearSessionAllows: () => void;
@@ -93,6 +113,18 @@ export function PermissionBar({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          {browserMode === "enhanced" && enhancedAttached && (
+            <Button
+              variant="outline"
+              size="xs"
+              className="h-6 gap-1 border-amber-500/40 bg-amber-500/10 px-2 text-[10px] text-amber-700 hover:bg-amber-500/20 dark:text-amber-400"
+              title="Release enhanced control and hide Chrome's debugging banner"
+              onClick={onDetachEnhanced}
+            >
+              Enhanced
+              <XIcon className="size-3" />
+            </Button>
+          )}
           {mcpStatus === "unsupported" && (
             <Badge variant="outline" className="border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-700 dark:text-amber-400">
               No HTTP MCP
@@ -136,6 +168,17 @@ export function PermissionBar({
           </Button>
         </div>
       </div>
+
+      {needsSiteGrant && boundTab && (
+        <div className="flex items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-xs">
+          <span className="truncate text-muted-foreground">
+            Access not allowed for {shortHost(boundTab.url)}
+          </span>
+          <Button size="xs" variant="outline" disabled={grantBusy} onClick={onGrantCurrentSite}>
+            {grantBusy ? "Allowing..." : "Allow"}
+          </Button>
+        </div>
+      )}
 
       {tabMismatch && activeTab && (
         <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs">

@@ -1,23 +1,23 @@
+import {
+  clickElement,
+  inputTextElement,
+  PageController,
+  scrollHorizontally,
+  scrollVertically,
+  selectOptionElement,
+} from "@page-agent/page-controller";
 import type {
   BridgeResponse,
   ConsoleEntry,
   ContentBridgeRequest,
   DetectedAuthHint,
+  FrameSnapshot,
   HttpRequestResult,
   NetworkEntry,
 } from "@/browser/protocol";
+import { parseFrameRef, prefixPageControllerTree } from "@/browser/snapshot-format";
 import { sanitizeRequestHeaders, truncateTextByBytes } from "@/sites/matcher";
 import type { SiteAuthConfig } from "@/sites/types";
-import {
-  clickElement,
-  pressKeyOnElement,
-  resolveTargetElement,
-  scrollTarget,
-  selectElementOption,
-  typeIntoElement,
-  waitForPageCondition,
-} from "./actions";
-import { buildFrameSnapshot } from "./snapshot";
 
 const TELEMETRY_REQUEST_EVENT = "exterior:telemetry-request";
 const TELEMETRY_RESPONSE_EVENT = "exterior:telemetry-response";
@@ -37,7 +37,12 @@ declare global {
   }
 }
 
-const refRegistry = new Map<string, WeakRef<Element>>();
+const pageController = new PageController({
+  enableMask: false,
+  viewportExpansion: 500,
+  highlightOpacity: 0,
+  highlightLabelOpacity: 0,
+});
 
 function readJsonPath(raw: string, jsonPath: string): string | null {
   try {
@@ -251,6 +256,92 @@ async function executeSameOriginHttpRequest(
   }
 }
 
+function queryRequiredElement(selector: string): HTMLElement {
+  const found = document.querySelector(selector);
+  if (!(found instanceof HTMLElement)) {
+    throw new Error(`No element matched selector "${selector}".`);
+  }
+  return found;
+}
+
+function dispatchKey(element: Element, key: string): void {
+  if (element instanceof HTMLElement) {
+    element.focus();
+  }
+  const init: KeyboardEventInit = { key, bubbles: true, cancelable: true };
+  element.dispatchEvent(new KeyboardEvent("keydown", init));
+  element.dispatchEvent(new KeyboardEvent("keypress", init));
+  element.dispatchEvent(new KeyboardEvent("keyup", init));
+}
+
+function submitTarget(element: Element | null): void {
+  if (!element) return;
+  dispatchKey(element, "Enter");
+  if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
+    element.form?.requestSubmit?.();
+  }
+}
+
+function parseRefIndex(ref: string): number {
+  const parsed = parseFrameRef(ref);
+  if (!parsed) {
+    throw new Error(`Invalid element ref "${ref}". Call browser_snapshot again to refresh refs.`);
+  }
+  return parsed.index;
+}
+
+async function captureFrameSnapshot(
+  framePrefix: string,
+  maxChars = 12_000,
+): Promise<FrameSnapshot> {
+  const state = await pageController.getBrowserState();
+  await pageController.cleanUpHighlights();
+  document.getElementById("playwright-highlight-container")?.remove();
+
+  const prefixed = prefixPageControllerTree(state.content, framePrefix);
+  const truncated = prefixed.length > maxChars;
+  const tree = truncated ? prefixed.slice(0, maxChars) : prefixed;
+  const selection = document.getSelection?.()?.toString().replace(/\s+/g, " ").trim().slice(0, 400);
+
+  return {
+    frameId: 0,
+    framePrefix,
+    isTopFrame: window === window.top,
+    url: state.url,
+    title: state.title,
+    header: state.header,
+    tree,
+    footer: state.footer,
+    ...(selection ? { selection } : {}),
+    ...(truncated ? { truncated: true } : {}),
+  };
+}
+
+async function waitForPageCondition(options: {
+  text?: string;
+  selector?: string;
+  timeoutMs?: number;
+}): Promise<string> {
+  const timeoutMs = Math.min(Math.max(options.timeoutMs ?? 5000, 100), 30_000);
+  const deadline = Date.now() + timeoutMs;
+
+  if (!options.text && !options.selector) {
+    await new Promise((resolve) => setTimeout(resolve, Math.min(timeoutMs, 10_000)));
+    return `Waited ${timeoutMs}ms.`;
+  }
+
+  while (Date.now() <= deadline) {
+    const selectorOk = options.selector ? Boolean(document.querySelector(options.selector)) : true;
+    const textOk = options.text ? (document.body?.textContent ?? "").includes(options.text) : true;
+    if (selectorOk && textOk) {
+      return "Wait condition matched.";
+    }
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+
+  throw new Error(`Timed out after ${timeoutMs}ms waiting for page condition.`);
+}
+
 async function handleRequest(message: ContentBridgeRequest): Promise<unknown> {
   switch (message.type) {
     case "page:info": {
@@ -271,47 +362,114 @@ async function handleRequest(message: ContentBridgeRequest): Promise<unknown> {
       };
     }
     case "page:snapshot":
-      return buildFrameSnapshot(document, {
-        frameId: 0,
-        framePrefix: message.framePrefix,
-        isTopFrame: window === window.top,
-        url: window.location.href,
-        refRegistry,
-        maxElements: message.maxElements,
-        maxTextChars: message.maxTextChars,
-      });
+      return captureFrameSnapshot(message.framePrefix, message.maxChars);
     case "page:click": {
-      const element = resolveTargetElement(document, refRegistry, message.ref, message.selector);
-      return clickElement(element, { doubleClick: message.doubleClick });
+      if (message.ref) {
+        const index = parseRefIndex(message.ref);
+        const result = await pageController.clickElement(index);
+        if (!result.success) throw new Error(result.message);
+        if (message.doubleClick) {
+          const second = await pageController.clickElement(index);
+          if (!second.success) throw new Error(second.message);
+        }
+        return result.message;
+      }
+      if (!message.selector) throw new Error("Either ref or selector is required.");
+      const element = queryRequiredElement(message.selector);
+      await clickElement(element);
+      if (message.doubleClick) {
+        await clickElement(element);
+        element.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+      }
+      return `Clicked <${element.tagName.toLowerCase()}>.`;
     }
     case "page:type": {
-      const element = resolveTargetElement(document, refRegistry, message.ref, message.selector);
-      return typeIntoElement(element, {
-        text: message.text,
-        clear: message.clear,
-        submit: message.submit,
-      });
+      if (message.ref) {
+        const index = parseRefIndex(message.ref);
+        const result = await pageController.inputText(index, message.text);
+        if (!result.success) throw new Error(result.message);
+        if (message.submit) submitTarget(document.activeElement);
+        return result.message;
+      }
+      if (!message.selector) throw new Error("Either ref or selector is required.");
+      const element = queryRequiredElement(message.selector);
+      const nextText =
+        message.clear === false &&
+        (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)
+          ? `${element.value}${message.text}`
+          : message.text;
+      await inputTextElement(element, nextText);
+      if (message.submit) submitTarget(element);
+      return `Entered ${nextText.length} chars into <${element.tagName.toLowerCase()}>.`;
     }
     case "page:select_option": {
-      const element = resolveTargetElement(document, refRegistry, message.ref, message.selector);
-      return selectElementOption(element, { value: message.value, label: message.label });
+      const optionText = message.label ?? message.value;
+      if (!optionText) throw new Error("Option value or label is required.");
+      if (message.ref) {
+        const result = await pageController.selectOption(parseRefIndex(message.ref), optionText);
+        if (!result.success) throw new Error(result.message);
+        return result.message;
+      }
+      if (!message.selector) throw new Error("Either ref or selector is required.");
+      const element = queryRequiredElement(message.selector);
+      if (!(element instanceof HTMLSelectElement)) {
+        throw new Error(`Element <${element.tagName.toLowerCase()}> is not a <select> element.`);
+      }
+      const matched = Array.from(element.options).find(
+        (option) =>
+          (message.value !== undefined && option.value === message.value) ||
+          (message.label !== undefined && option.textContent?.trim() === message.label.trim()),
+      );
+      await selectOptionElement(element, matched?.textContent?.trim() || optionText);
+      return `Selected "${matched?.textContent?.trim() || optionText}".`;
     }
     case "page:press_key": {
-      const element =
-        message.ref || message.selector
-          ? resolveTargetElement(document, refRegistry, message.ref, message.selector)
-          : (document.activeElement ?? document.body);
-      return pressKeyOnElement(element, message.key);
+      if (message.ref) {
+        const clicked = await pageController.clickElement(parseRefIndex(message.ref));
+        if (!clicked.success) throw new Error(clicked.message);
+      } else if (message.selector) {
+        queryRequiredElement(message.selector).focus();
+      }
+      const target = document.activeElement ?? document.body;
+      dispatchKey(target, message.key);
+      return `Pressed key "${message.key}".`;
     }
     case "page:scroll": {
-      const element =
-        message.ref || message.selector
-          ? resolveTargetElement(document, refRegistry, message.ref, message.selector)
-          : undefined;
-      return scrollTarget(document, element, message.direction, message.amount);
+      const amount = message.amount ?? 500;
+      const targetEl = message.selector ? queryRequiredElement(message.selector) : null;
+      const refIndex = message.ref ? parseRefIndex(message.ref) : undefined;
+
+      if (message.direction === "top" || message.direction === "bottom") {
+        const target = targetEl ?? document.scrollingElement ?? document.documentElement;
+        target.scrollTop = message.direction === "top" ? 0 : target.scrollHeight;
+        return `Scrolled ${message.direction}.`;
+      }
+      if (message.direction === "up" || message.direction === "down") {
+        if (refIndex !== undefined) {
+          const result = await pageController.scroll({
+            down: message.direction === "down",
+            numPages: 1,
+            pixels: amount,
+            index: refIndex,
+          });
+          if (!result.success) throw new Error(result.message);
+          return result.message;
+        }
+        return scrollVertically(message.direction === "down" ? amount : -amount, targetEl);
+      }
+      if (refIndex !== undefined) {
+        const result = await pageController.scrollHorizontally({
+          right: message.direction === "right",
+          pixels: amount,
+          index: refIndex,
+        });
+        if (!result.success) throw new Error(result.message);
+        return result.message;
+      }
+      return scrollHorizontally(message.direction === "right" ? amount : -amount, targetEl);
     }
     case "page:wait":
-      return waitForPageCondition(document, {
+      return waitForPageCondition({
         text: message.text,
         selector: message.selector,
         timeoutMs: message.timeoutMs,

@@ -4,13 +4,14 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { z } from "zod";
 import type { BrowserController } from "@/browser/client";
 import type {
+  BrowserMode,
   ConsoleEntry,
   DetectedAuthHint,
   HttpRequestResult,
   NetworkEntry,
   TabSummary,
 } from "@/browser/protocol";
-import { formatSnapshotForAgent } from "@/content/snapshot";
+import { formatSnapshotForAgent, parseFrameRef } from "@/browser/snapshot-format";
 import type { PermissionGate } from "@/permissions/engine";
 import {
   classifyHttpOperation,
@@ -54,6 +55,7 @@ export type BrowserMcpDeps = {
   permissions: PermissionGate;
   getTargetTab(): Promise<BoundTabContext>;
   getSiteProfiles(): readonly SiteProfile[];
+  getBrowserMode?: () => BrowserMode;
 };
 
 type FrameRouteMap = Map<number, Map<string, number>>;
@@ -66,9 +68,9 @@ function resolveFrameIdFromRef(
 ): number {
   if (explicitFrameId !== undefined) return explicitFrameId;
   if (!ref) return 0;
-  const match = /^@?(f\d+)e\d+$/i.exec(ref.trim());
-  if (!match) return 0;
-  return frameRoutes.get(tabId)?.get(match[1]!.toLowerCase()) ?? 0;
+  const parsed = parseFrameRef(ref);
+  if (!parsed) return 0;
+  return frameRoutes.get(tabId)?.get(parsed.framePrefix) ?? 0;
 }
 
 function toolText(text: string, isError = false) {
@@ -113,6 +115,7 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
     version: "0.1.0",
   });
   const frameRoutes: FrameRouteMap = new Map();
+  const currentMode = (): BrowserMode => deps.getBrowserMode?.() ?? "standard";
 
   server.registerTool(
     "browser_list_tabs",
@@ -155,13 +158,12 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
     "browser_snapshot",
     {
       description:
-        "Capture a structured accessibility and interactive element snapshot of the bound browser tab and all accessible same-origin iframes. Returns short element refs (@f0e1, @f1e2, ...) for use with browser_click, browser_type, and browser_select_option.",
+        "Capture a structured interactive tree snapshot of the bound browser tab and all accessible same-origin iframes. Returns short element refs (@f0e0, @f1e1, ...) for use with browser_click, browser_type, and browser_select_option.",
       inputSchema: {
-        maxElementsPerFrame: z.number().int().min(10).max(300).optional(),
-        maxTextCharsPerFrame: z.number().int().min(500).max(20000).optional(),
+        maxCharsPerFrame: z.number().int().min(1000).max(40000).optional(),
       },
     },
-    async ({ maxElementsPerFrame, maxTextCharsPerFrame }, { signal }) => {
+    async ({ maxCharsPerFrame }, { signal }) => {
       const { tab, profile } = await deps.getTargetTab();
       const auth = await deps.permissions.authorizeBrowserAction(
         {
@@ -177,10 +179,11 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
       );
       if (!auth.allowed) return toolText(auth.message, true);
 
+      const mode = currentMode();
       const snapshot = await deps.browser.snapshotTab(tab.tabId, {
+        mode,
         auth: profile.auth,
-        maxElementsPerFrame,
-        maxTextCharsPerFrame,
+        maxCharsPerFrame,
       });
 
       const tabFrames = new Map<string, number>();
@@ -206,6 +209,7 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
       return toolText(
         formatSnapshotForAgent(snapshot.frames, {
           siteName: profile.name,
+          mode: snapshot.mode,
           apiBasePath,
           authType: effectiveAuthType,
           authPresent: snapshot.authPresent,
@@ -237,7 +241,7 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
       );
       if (!auth.allowed) return toolText(auth.message, true);
 
-      const captured = await deps.browser.captureScreenshot(tab.tabId);
+      const captured = await deps.browser.captureScreenshot(tab.tabId, currentMode());
       const base64 = captured.dataUrl.replace(/^data:[^;]+;base64,/, "");
       return {
         content: [
@@ -274,16 +278,22 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
       );
       if (!auth.allowed) return toolText(auth.message, true);
 
-      const frames = await deps.browser.getTabFrames(tab.tabId, profile.auth);
+      const mode = currentMode();
+      const frames = await deps.browser.getTabFrames(tab.tabId, profile.auth, mode);
       const entries: string[] = [];
       for (const frame of frames) {
         try {
-          const logs = await deps.browser.sendFrameCommand<ConsoleEntry[]>(tab.tabId, frame.frameId, {
-            type: "page:telemetry",
-            kind: "console",
-            limit,
-            onlyErrors,
-          });
+          const logs = await deps.browser.sendFrameCommand<ConsoleEntry[]>(
+            tab.tabId,
+            frame.frameId,
+            {
+              type: "page:telemetry",
+              kind: "console",
+              limit,
+              onlyErrors,
+            },
+            mode,
+          );
           for (const item of logs) {
             const time = new Date(item.timestamp).toISOString();
             entries.push(
@@ -327,7 +337,8 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
       );
       if (!auth.allowed) return toolText(auth.message, true);
 
-      const frames = await deps.browser.getTabFrames(tab.tabId, profile.auth);
+      const mode = currentMode();
+      const frames = await deps.browser.getTabFrames(tab.tabId, profile.auth, mode);
       const entries: string[] = [];
       for (const frame of frames) {
         try {
@@ -340,6 +351,7 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
               limit,
               onlyErrors,
             },
+            mode,
           );
           for (const item of requests) {
             const time = new Date(item.timestamp).toISOString();
@@ -394,7 +406,8 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
     },
     async (input, { signal }) => {
       const { tab, profile } = await deps.getTargetTab();
-      const frames = await deps.browser.getTabFrames(tab.tabId, profile.auth);
+      const mode = currentMode();
+      const frames = await deps.browser.getTabFrames(tab.tabId, profile.auth, mode);
       const topOrigin = new URL(tab.url).origin;
       const observedApiPaths = Array.from(new Set(frames.flatMap((frame) => frame.observedApiPaths)));
       const detectedAuth = frames.find((frame) => frame.detectedAuth)?.detectedAuth;
@@ -483,16 +496,21 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
       }
 
       try {
-        const result = await deps.browser.sendFrameCommand<HttpRequestResult>(tab.tabId, 0, {
-          type: "page:http_request",
-          url: resolvedUrl.href,
-          method,
-          headers,
-          body: payload.serialized,
-          auth: executionAuth,
-          timeoutMs: input.timeoutMs,
-          maxResponseBytes: input.maxResponseBytes,
-        });
+        const result = await deps.browser.sendFrameCommand<HttpRequestResult>(
+          tab.tabId,
+          0,
+          {
+            type: "page:http_request",
+            url: resolvedUrl.href,
+            method,
+            headers,
+            body: payload.serialized,
+            auth: executionAuth,
+            timeoutMs: input.timeoutMs,
+            maxResponseBytes: input.maxResponseBytes,
+          },
+          mode,
+        );
 
         deps.permissions.updateAudit(auditId, {
           statusCode: result.status,
@@ -569,12 +587,17 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
       if (!auth.allowed) return toolText(auth.message, true);
 
       try {
-        const result = await deps.browser.sendFrameCommand<string>(tab.tabId, targetFrameId, {
-          type: "page:click",
-          ref,
-          selector,
-          doubleClick,
-        });
+        const result = await deps.browser.sendFrameCommand<string>(
+          tab.tabId,
+          targetFrameId,
+          {
+            type: "page:click",
+            ref,
+            selector,
+            doubleClick,
+          },
+          currentMode(),
+        );
         deps.permissions.updateAudit(auditId, { responsePreview: result });
         return toolText(result);
       } catch (error) {
@@ -638,14 +661,19 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
       if (!auth.allowed) return toolText(auth.message, true);
 
       try {
-        const result = await deps.browser.sendFrameCommand<string>(tab.tabId, targetFrameId, {
-          type: "page:type",
-          ref,
-          selector,
-          text,
-          clear,
-          submit,
-        });
+        const result = await deps.browser.sendFrameCommand<string>(
+          tab.tabId,
+          targetFrameId,
+          {
+            type: "page:type",
+            ref,
+            selector,
+            text,
+            clear,
+            submit,
+          },
+          currentMode(),
+        );
         deps.permissions.updateAudit(auditId, { responsePreview: result });
         return toolText(result);
       } catch (error) {
@@ -692,13 +720,18 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
       );
       if (!auth.allowed) return toolText(auth.message, true);
 
-      const result = await deps.browser.sendFrameCommand<string>(tab.tabId, targetFrameId, {
-        type: "page:select_option",
-        ref,
-        selector,
-        value,
-        label,
-      });
+      const result = await deps.browser.sendFrameCommand<string>(
+        tab.tabId,
+        targetFrameId,
+        {
+          type: "page:select_option",
+          ref,
+          selector,
+          value,
+          label,
+        },
+        currentMode(),
+      );
       return toolText(result);
     },
   );
@@ -736,12 +769,17 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
       );
       if (!auth.allowed) return toolText(auth.message, true);
 
-      const result = await deps.browser.sendFrameCommand<string>(tab.tabId, targetFrameId, {
-        type: "page:press_key",
-        key,
-        ref,
-        selector,
-      });
+      const result = await deps.browser.sendFrameCommand<string>(
+        tab.tabId,
+        targetFrameId,
+        {
+          type: "page:press_key",
+          key,
+          ref,
+          selector,
+        },
+        currentMode(),
+      );
       return toolText(result);
     },
   );
@@ -775,13 +813,18 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
       );
       if (!auth.allowed) return toolText(auth.message, true);
 
-      const result = await deps.browser.sendFrameCommand<string>(tab.tabId, targetFrameId, {
-        type: "page:scroll",
-        direction,
-        amount,
-        ref,
-        selector,
-      });
+      const result = await deps.browser.sendFrameCommand<string>(
+        tab.tabId,
+        targetFrameId,
+        {
+          type: "page:scroll",
+          direction,
+          amount,
+          ref,
+          selector,
+        },
+        currentMode(),
+      );
       return toolText(result);
     },
   );
@@ -874,12 +917,17 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
       );
       if (!auth.allowed) return toolText(auth.message, true);
 
-      const result = await deps.browser.sendFrameCommand<string>(tab.tabId, frameId ?? 0, {
-        type: "page:wait",
-        text,
-        selector,
-        timeoutMs,
-      });
+      const result = await deps.browser.sendFrameCommand<string>(
+        tab.tabId,
+        frameId ?? 0,
+        {
+          type: "page:wait",
+          text,
+          selector,
+          timeoutMs,
+        },
+        currentMode(),
+      );
       return toolText(result);
     },
   );
@@ -930,10 +978,15 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
       if (!auth.allowed) return toolText(auth.message, true);
 
       try {
-        const result = await deps.browser.sendFrameCommand<string>(tab.tabId, frameId ?? 0, {
-          type: "page:evaluate",
-          expression,
-        });
+        const result = await deps.browser.sendFrameCommand<string>(
+          tab.tabId,
+          frameId ?? 0,
+          {
+            type: "page:evaluate",
+            expression,
+          },
+          currentMode(),
+        );
         deps.permissions.updateAudit(auditId, { responsePreview: formatJsonPreview(result, 1500) });
         return toolText(result);
       } catch (error) {

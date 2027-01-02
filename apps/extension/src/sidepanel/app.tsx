@@ -21,6 +21,7 @@ import {
 } from "@/auth/extension-auth";
 import { createChromeBrowserController } from "@/browser/client";
 import type { TabSummary } from "@/browser/protocol";
+import { hasOriginPermission, requestSiteOrigin } from "@/browser/site-permissions";
 import { attachBrowserMcpTransport } from "@/mcp/browser-mcp-server";
 import { createPermissionGate } from "@/permissions/engine";
 import { removeProject, upsertProject, type ProjectConfig } from "@/projects/model";
@@ -68,6 +69,9 @@ export function App() {
 
   const [activeTab, setActiveTab] = useState<TabSummary | null>(null);
   const [lockedTab, setLockedTab] = useState<TabSummary | null>(null);
+  const [siteAccessGranted, setSiteAccessGranted] = useState<boolean>(true);
+  const [grantBusy, setGrantBusy] = useState(false);
+  const [attachedTabId, setAttachedTabId] = useState<number | null>(null);
 
   const [connection, setConnection] = useState<ActiveConnection | null>(null);
   const [connectBusy, setConnectBusy] = useState(false);
@@ -130,6 +134,29 @@ export function App() {
     }
   }, [browser]);
 
+  const refreshDebuggerStatus = useCallback(async () => {
+    try {
+      const status = await browser.getDebuggerStatus();
+      setAttachedTabId(status.attachedTabId);
+    } catch {
+      setAttachedTabId(null);
+    }
+  }, [browser]);
+
+  const refreshSiteAccess = useCallback(async () => {
+    const targetUrl = boundTabRef.current?.url;
+    if (!targetUrl || settingsRef.current.siteAccessMode !== "allowed-sites") {
+      setSiteAccessGranted(true);
+      return;
+    }
+    try {
+      const granted = await hasOriginPermission(targetUrl);
+      setSiteAccessGranted(granted);
+    } catch {
+      setSiteAccessGranted(true);
+    }
+  }, []);
+
   const previousProfileIdRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -155,6 +182,26 @@ export function App() {
     matchedProfile.defaultBrowserPolicy,
     permissions,
   ]);
+
+  useEffect(() => {
+    if (!settingsLoaded) return;
+    void refreshSiteAccess();
+    void refreshDebuggerStatus();
+  }, [settingsLoaded, boundTab?.url, boundTab?.tabId, settings.siteAccessMode, settings.browserMode, auditCount, refreshSiteAccess, refreshDebuggerStatus]);
+
+  useEffect(() => {
+    if (typeof chrome === "undefined") return;
+    const onPermsChange = () => void refreshSiteAccess();
+    const onDetach = () => void refreshDebuggerStatus();
+    chrome.permissions?.onAdded?.addListener(onPermsChange);
+    chrome.permissions?.onRemoved?.addListener(onPermsChange);
+    chrome.debugger?.onDetach?.addListener(onDetach);
+    return () => {
+      chrome.permissions?.onAdded?.removeListener(onPermsChange);
+      chrome.permissions?.onRemoved?.removeListener(onPermsChange);
+      chrome.debugger?.onDetach?.removeListener(onDetach);
+    };
+  }, [refreshSiteAccess, refreshDebuggerStatus]);
 
   useEffect(() => {
     void refreshActiveTab();
@@ -279,6 +326,7 @@ export function App() {
                 permissions,
                 getTargetTab,
                 getSiteProfiles: () => settingsRef.current.siteProfiles,
+                getBrowserMode: () => settingsRef.current.browserMode,
               },
               transport,
             );
@@ -302,10 +350,42 @@ export function App() {
     [browser, permissions, getTargetTab, teardownMcp],
   );
 
-  const handleSaveSettings = useCallback(async (next: ExtensionSettings) => {
-    setSettings(next);
-    await saveExtensionSettings(next);
-  }, []);
+  const releaseEnhanced = useCallback(async () => {
+    await browser.detachDebugger().catch(() => undefined);
+    setAttachedTabId(null);
+  }, [browser]);
+
+  const handleSaveSettings = useCallback(
+    async (next: ExtensionSettings) => {
+      const prevMode = settingsRef.current.browserMode;
+      const prevSiteAccess = settingsRef.current.siteAccessMode;
+      setSettings(next);
+      await saveExtensionSettings(next);
+      if (prevMode === "enhanced" && next.browserMode !== "enhanced") {
+        await releaseEnhanced();
+      }
+      if (prevSiteAccess !== next.siteAccessMode) {
+        await browser.syncSiteAccess(next.siteAccessMode).catch(() => undefined);
+        await refreshSiteAccess();
+      }
+    },
+    [browser, refreshSiteAccess, releaseEnhanced],
+  );
+
+  const handleGrantCurrentSite = useCallback(async () => {
+    const targetUrl = boundTabRef.current?.url;
+    if (!targetUrl) return;
+    setGrantBusy(true);
+    try {
+      const granted = await requestSiteOrigin(targetUrl);
+      if (granted) {
+        await browser.syncSiteAccess(settingsRef.current.siteAccessMode).catch(() => undefined);
+      }
+      await refreshSiteAccess();
+    } finally {
+      setGrantBusy(false);
+    }
+  }, [browser, refreshSiteAccess]);
 
   const handleSaveRelay = useCallback(
     async (relayUrl: string, clientId: string) => {
@@ -332,18 +412,22 @@ export function App() {
   const handleBrowserPolicyChange = useCallback(
     (policy: BrowserPermissionPolicy) => {
       permissions.setBrowserPolicy(policy);
+      if (policy === "read-only" && settingsRef.current.browserMode === "enhanced") {
+        void releaseEnhanced();
+      }
       void handleSaveSettings({ ...settingsRef.current, browserPolicy: policy });
     },
-    [permissions, handleSaveSettings],
+    [permissions, handleSaveSettings, releaseEnhanced],
   );
 
   const handleDisconnect = useCallback(() => {
     permissions.cancelPendingApprovals();
     teardownMcp();
+    void releaseEnhanced();
     connectionRef.current?.acp.disconnect();
     setConnection(null);
     setView("chat");
-  }, [permissions, teardownMcp]);
+  }, [permissions, teardownMcp, releaseEnhanced]);
 
   const handleSignIn = useCallback(async () => {
     setAuthBusy(true);
@@ -364,6 +448,7 @@ export function App() {
   const handleSignOut = useCallback(async () => {
     permissions.cancelPendingApprovals();
     teardownMcp();
+    void releaseEnhanced();
     connectionRef.current?.acp.disconnect();
     setConnection(null);
     setAuthError("");
@@ -582,11 +667,22 @@ export function App() {
             isCustomProfile={isCustomProfile}
             locked={lockedTab !== null}
             mcpStatus={mcpStatus}
+            browserMode={settings.browserMode}
+            enhancedAttached={Boolean(boundTab && attachedTabId === boundTab.tabId)}
+            needsSiteGrant={
+              settings.browserMode === "standard" &&
+              settings.siteAccessMode === "allowed-sites" &&
+              Boolean(boundTab) &&
+              !siteAccessGranted
+            }
+            grantBusy={grantBusy}
             localPolicy={localPolicy}
             browserPolicy={browserPolicy}
             sessionAllowCount={sessionAllowCount}
             onToggleLock={() => setLockedTab((current) => (current ? null : activeTab))}
             onBindActiveTab={() => setLockedTab(activeTab)}
+            onGrantCurrentSite={() => void handleGrantCurrentSite()}
+            onDetachEnhanced={() => void releaseEnhanced()}
             onLocalPolicyChange={handleLocalPolicyChange}
             onBrowserPolicyChange={handleBrowserPolicyChange}
             onClearSessionAllows={() => permissions.clearSessionAllows()}

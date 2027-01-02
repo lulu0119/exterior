@@ -2,7 +2,12 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it, vi } from "vitest";
 import type { BrowserController } from "@/browser/client";
-import type { ContentBridgeRequest, HttpRequestResult, TabSnapshot } from "@/browser/protocol";
+import type {
+  BrowserMode,
+  ContentBridgeRequest,
+  HttpRequestResult,
+  TabSnapshot,
+} from "@/browser/protocol";
 import { createPermissionGate } from "@/permissions/engine";
 import type { SiteProfile } from "@/sites/types";
 import { createBrowserMcpServer } from "./browser-mcp-server";
@@ -37,10 +42,16 @@ describe("browser MCP server", () => {
       browserPolicy: "approval",
     });
 
+    let currentMode: BrowserMode = "standard";
     const sendFrameCommand = vi.fn(
-      async (_tabId: number, frameId: number, command: ContentBridgeRequest) => {
+      async (
+        _tabId: number,
+        frameId: number,
+        command: ContentBridgeRequest,
+        mode?: BrowserMode,
+      ) => {
         if (command.type === "page:click") {
-          return `Clicked in frame ${frameId} (${command.ref})`;
+          return `Clicked in frame ${frameId} (${command.ref}, mode=${mode ?? "standard"})`;
         }
         if (command.type === "page:http_request") {
           const result: HttpRequestResult = {
@@ -100,8 +111,9 @@ describe("browser MCP server", () => {
           observedApiPaths: [],
         },
       ],
-      snapshotTab: async (): Promise<TabSnapshot> => ({
+      snapshotTab: async (_tabId, options): Promise<TabSnapshot> => ({
         tabId: 7,
+        mode: options?.mode ?? "standard",
         url: "https://admin.example.test/panel/plugin/billing",
         origin: "https://admin.example.test",
         title: "Admin",
@@ -114,12 +126,7 @@ describe("browser MCP server", () => {
             isTopFrame: true,
             url: "https://admin.example.test/panel/plugin/billing",
             title: "Admin",
-            headings: ["Admin"],
-            elements: [],
-            totalInteractiveCount: 0,
-            textExcerpt: "",
-            textTruncated: false,
-            totalTextChars: 0,
+            tree: "Admin",
           },
           {
             frameId: 42,
@@ -127,12 +134,7 @@ describe("browser MCP server", () => {
             isTopFrame: false,
             url: "https://admin.example.test/plugin/billing/index.html?api_prefix=secretdir",
             title: "Billing Plugin",
-            headings: ["Payouts"],
-            elements: [{ ref: "f1e1", role: "button", tag: "button", name: "Approve" }],
-            totalInteractiveCount: 1,
-            textExcerpt: "Pending payout #88",
-            textTruncated: false,
-            totalTextChars: 18,
+            tree: "[@f1e1]<button>Approve />\nPending payout #88",
           },
         ],
       }),
@@ -142,6 +144,9 @@ describe("browser MCP server", () => {
         mimeType: "image/jpeg",
       }),
       navigateTab: async () => "Navigated",
+      detachDebugger: async () => undefined,
+      getDebuggerStatus: async () => ({ attachedTabId: null }),
+      syncSiteAccess: async () => undefined,
     };
 
     const server = createBrowserMcpServer({
@@ -158,6 +163,7 @@ describe("browser MCP server", () => {
         profile: consoleProfile,
       }),
       getSiteProfiles: () => profiles,
+      getBrowserMode: () => currentMode,
     });
 
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -167,7 +173,7 @@ describe("browser MCP server", () => {
     const snapshotResult = await mcpClient.callTool({ name: "browser_snapshot", arguments: {} });
     const snapshotText = (snapshotResult.content as { type: string; text: string }[])[0]!.text;
     expect(snapshotText).toContain("Resolved API Base: /secretdir/v1");
-    expect(snapshotText).toContain("@f1e1 button \"Approve\"");
+    expect(snapshotText).toContain("[@f1e1]<button>Approve />");
 
     const getResult = await mcpClient.callTool({
       name: "browser_http_request",
@@ -186,8 +192,10 @@ describe("browser MCP server", () => {
         url: "https://admin.example.test/secretdir/v1/ticket/1024",
         method: "GET",
       }),
+      "standard",
     );
 
+    currentMode = "enhanced";
     const clickCall = mcpClient.callTool({
       name: "browser_click",
       arguments: { ref: "@f1e1", reason: "Approve payout" },
@@ -201,7 +209,7 @@ describe("browser MCP server", () => {
     );
     const clickResult = await clickCall;
     expect((clickResult.content as { type: string; text: string }[])[0]!.text).toBe(
-      "Clicked in frame 42 (@f1e1)",
+      "Clicked in frame 42 (@f1e1, mode=enhanced)",
     );
 
     const postCall = mcpClient.callTool({
@@ -229,6 +237,7 @@ describe("browser MCP server", () => {
         type: "page:http_request",
         body: JSON.stringify({ content: "human reviewed draft" }),
       }),
+      "enhanced",
     );
 
     permissions.setBrowserPolicy("read-only");

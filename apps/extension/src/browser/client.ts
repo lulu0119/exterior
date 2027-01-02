@@ -2,11 +2,14 @@ import type { SiteAuthConfig } from "@/sites/types";
 import type {
   BackgroundRequest,
   BridgeResponse,
+  BrowserMode,
   ConsoleEntry,
   ContentBridgeRequest,
+  DebuggerStatus,
   FrameInfo,
   HttpRequestResult,
   NetworkEntry,
+  SiteAccessMode,
   TabSnapshot,
   TabSummary,
 } from "./protocol";
@@ -24,47 +27,67 @@ async function callBackground<T>(request: BackgroundRequest): Promise<T> {
 export type BrowserController = {
   listTabs(): Promise<TabSummary[]>;
   getActiveTab(): Promise<TabSummary | null>;
-  getTabFrames(tabId: number, auth?: SiteAuthConfig): Promise<FrameInfo[]>;
+  getTabFrames(tabId: number, auth?: SiteAuthConfig, mode?: BrowserMode): Promise<FrameInfo[]>;
   snapshotTab(
     tabId: number,
     options?: {
+      mode?: BrowserMode;
       auth?: SiteAuthConfig;
-      maxElementsPerFrame?: number;
-      maxTextCharsPerFrame?: number;
+      maxCharsPerFrame?: number;
     },
   ): Promise<TabSnapshot>;
-  sendFrameCommand<T>(tabId: number, frameId: number, command: ContentBridgeRequest): Promise<T>;
-  captureScreenshot(tabId: number): Promise<{ dataUrl: string; mimeType: string }>;
+  sendFrameCommand<T>(
+    tabId: number,
+    frameId: number,
+    command: ContentBridgeRequest,
+    mode?: BrowserMode,
+  ): Promise<T>;
+  captureScreenshot(
+    tabId: number,
+    mode?: BrowserMode,
+  ): Promise<{ dataUrl: string; mimeType: string }>;
   navigateTab(
     tabId: number,
     action: "goto" | "back" | "forward" | "reload",
     url?: string,
   ): Promise<string>;
+  detachDebugger(tabId?: number): Promise<void>;
+  getDebuggerStatus(): Promise<DebuggerStatus>;
+  syncSiteAccess(siteAccessMode: SiteAccessMode): Promise<void>;
 };
 
 export function createChromeBrowserController(): BrowserController {
   return {
     listTabs: () => callBackground<TabSummary[]>({ type: "bg:list_tabs" }),
     getActiveTab: () => callBackground<TabSummary | null>({ type: "bg:get_active_tab" }),
-    getTabFrames: (tabId, auth) =>
-      callBackground<FrameInfo[]>({ type: "bg:get_tab_frames", tabId, auth }),
+    getTabFrames: (tabId, auth, mode) =>
+      callBackground<FrameInfo[]>({ type: "bg:get_tab_frames", tabId, auth, mode }),
     snapshotTab: (tabId, options) =>
       callBackground<TabSnapshot>({
         type: "bg:snapshot_tab",
         tabId,
+        mode: options?.mode,
         auth: options?.auth,
-        maxElementsPerFrame: options?.maxElementsPerFrame,
-        maxTextCharsPerFrame: options?.maxTextCharsPerFrame,
+        maxCharsPerFrame: options?.maxCharsPerFrame,
       }),
-    sendFrameCommand: <T,>(tabId: number, frameId: number, command: ContentBridgeRequest) =>
-      callBackground<T>({ type: "bg:frame_command", tabId, frameId, command }),
-    captureScreenshot: (tabId) =>
+    sendFrameCommand: <T,>(
+      tabId: number,
+      frameId: number,
+      command: ContentBridgeRequest,
+      mode?: BrowserMode,
+    ) => callBackground<T>({ type: "bg:frame_command", tabId, frameId, mode, command }),
+    captureScreenshot: (tabId, mode) =>
       callBackground<{ dataUrl: string; mimeType: string }>({
         type: "bg:capture_screenshot",
         tabId,
+        mode,
       }),
     navigateTab: (tabId, action, url) =>
       callBackground<string>({ type: "bg:navigate_tab", tabId, action, url }),
+    detachDebugger: (tabId) => callBackground<void>({ type: "bg:detach_debugger", tabId }),
+    getDebuggerStatus: () => callBackground<DebuggerStatus>({ type: "bg:get_debugger_status" }),
+    syncSiteAccess: (siteAccessMode) =>
+      callBackground<void>({ type: "bg:sync_site_access", siteAccessMode }),
   };
 }
 

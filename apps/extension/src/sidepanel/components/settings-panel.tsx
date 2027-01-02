@@ -39,7 +39,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { extensionRedirectUri, registerExtensionWithRelay } from "@/auth/extension-auth";
 import type { BrowserController } from "@/browser/client";
-import type { DetectedAuthHint, TabSummary } from "@/browser/protocol";
+import type { BrowserMode, DetectedAuthHint, SiteAccessMode, TabSummary } from "@/browser/protocol";
+import {
+  getGrantedSiteAccess,
+  originPatternLabel,
+  requestAllSitesAccess,
+  requestSiteOrigin,
+  revokeAllSitesAccess,
+  revokeSiteOrigin,
+  toOriginPattern,
+  type GrantedSiteAccess,
+} from "@/browser/site-permissions";
 import type { PermissionGate } from "@/permissions/engine";
 import {
   createProjectConfig,
@@ -74,6 +84,49 @@ type TabProbeResult = {
   detectedApiBase: string;
   observedRequestCount: number;
 };
+
+const SITE_ACCESS_OPTIONS: {
+  value: SiteAccessMode;
+  label: string;
+  description: string;
+}[] = [
+  {
+    value: "active-tab",
+    label: "Current tab only",
+    description:
+      "Only accesses the tab you open Exterior on. Ends when you switch tabs or leave the page.",
+  },
+  {
+    value: "allowed-sites",
+    label: "Allowed sites only",
+    description: "Only accesses websites you allow below. Other tabs stay isolated.",
+  },
+  {
+    value: "all-sites",
+    label: "All websites",
+    description: "Works automatically on any website you visit.",
+  },
+];
+
+const BROWSER_MODE_OPTIONS: {
+  value: BrowserMode;
+  label: string;
+  badge?: string;
+  description: string;
+}[] = [
+  {
+    value: "standard",
+    label: "Standard",
+    badge: "Default",
+    description: "Quiet background control with no browser banner. Works alongside DevTools.",
+  },
+  {
+    value: "enhanced",
+    label: "Enhanced",
+    description:
+      "Stronger input and page inspection for complex web apps. Shows Chrome's debugging banner while active and pauses DevTools until released.",
+  },
+];
 
 function describeDetectedAuth(hint?: DetectedAuthHint): string {
   if (!hint) return "Same-origin cookies";
@@ -129,9 +182,10 @@ function slugFilename(name: string): string {
 async function probeTabCapabilities(
   browser: BrowserController,
   tab: TabSummary,
+  mode: BrowserMode,
 ): Promise<TabProbeResult> {
   try {
-    const frames = await browser.getTabFrames(tab.tabId, { type: "auto" });
+    const frames = await browser.getTabFrames(tab.tabId, { type: "auto" }, mode);
     const observedPaths = Array.from(new Set(frames.flatMap((frame) => frame.observedApiPaths)));
     const detectedAuth = frames.find((frame) => frame.detectedAuth)?.detectedAuth;
     return {
@@ -210,6 +264,34 @@ export function SettingsPanel({
   const [projectCwdDraft, setProjectCwdDraft] = useState("");
   const [projectNameDraft, setProjectNameDraft] = useState("");
   const [projectMessage, setProjectMessage] = useState("");
+  const [grantedAccess, setGrantedAccess] = useState<GrantedSiteAccess | null>(null);
+  const [accessLoadError, setAccessLoadError] = useState("");
+  const [accessBusy, setAccessBusy] = useState(false);
+  const [accessMessage, setAccessMessage] = useState("");
+
+  const refreshGrantedAccess = useCallback(async () => {
+    try {
+      setAccessLoadError("");
+      setGrantedAccess(await getGrantedSiteAccess());
+    } catch (error) {
+      setGrantedAccess(null);
+      setAccessLoadError(
+        error instanceof Error ? error.message : "Could not read browser permissions.",
+      );
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshGrantedAccess();
+    if (typeof chrome === "undefined" || !chrome.permissions) return;
+    const onChange = () => void refreshGrantedAccess();
+    chrome.permissions.onAdded?.addListener(onChange);
+    chrome.permissions.onRemoved?.addListener(onChange);
+    return () => {
+      chrome.permissions.onAdded?.removeListener(onChange);
+      chrome.permissions.onRemoved?.removeListener(onChange);
+    };
+  }, [refreshGrantedAccess]);
 
   const sessionAllowKeys = useStore(permissions.store, (state) => state.sessionAllowKeys);
   const redirectUri = extensionRedirectUri();
@@ -235,12 +317,12 @@ export function SettingsPanel({
       }
       setProbing(true);
       try {
-        setProbe(await probeTabCapabilities(browser, tab));
+        setProbe(await probeTabCapabilities(browser, tab, settings.browserMode));
       } finally {
         setProbing(false);
       }
     },
-    [browser],
+    [browser, settings.browserMode],
   );
 
   const openEditorForCurrentTab = useCallback(() => {
@@ -353,6 +435,70 @@ export function SettingsPanel({
     });
   }
 
+  async function handleSiteAccessModeChange(nextMode: SiteAccessMode) {
+    if (accessBusy || nextMode === settings.siteAccessMode) return;
+    setAccessBusy(true);
+    setAccessMessage("");
+    try {
+      if (nextMode === "all-sites") {
+        const granted = await requestAllSitesAccess();
+        if (!granted) {
+          setAccessMessage("Chrome did not grant access to all websites.");
+          return;
+        }
+      } else if (settings.siteAccessMode === "all-sites") {
+        await revokeAllSitesAccess();
+      }
+      await onSaveSettings({ ...settings, siteAccessMode: nextMode });
+      await refreshGrantedAccess();
+    } catch (error) {
+      setAccessMessage(
+        error instanceof Error ? error.message : "Could not update website access.",
+      );
+    } finally {
+      setAccessBusy(false);
+    }
+  }
+
+  async function handleGrantCurrentSite() {
+    if (!activeTab || accessBusy) return;
+    setAccessBusy(true);
+    setAccessMessage("");
+    try {
+      const granted = await requestSiteOrigin(activeTab.url);
+      if (!granted) {
+        setAccessMessage("Site access was not granted.");
+        return;
+      }
+      await browser.syncSiteAccess(settings.siteAccessMode).catch(() => undefined);
+      await refreshGrantedAccess();
+    } catch (error) {
+      setAccessMessage(error instanceof Error ? error.message : "Could not allow this website.");
+    } finally {
+      setAccessBusy(false);
+    }
+  }
+
+  async function handleRevokeOrigin(originPattern: string) {
+    if (accessBusy) return;
+    setAccessBusy(true);
+    setAccessMessage("");
+    try {
+      await revokeSiteOrigin(originPattern);
+      await browser.syncSiteAccess(settings.siteAccessMode).catch(() => undefined);
+      await refreshGrantedAccess();
+    } catch (error) {
+      setAccessMessage(error instanceof Error ? error.message : "Could not remove this website.");
+    } finally {
+      setAccessBusy(false);
+    }
+  }
+
+  const currentTabOriginPattern = activeTab ? toOriginPattern(activeTab.url) : null;
+  const currentTabAlreadyGranted =
+    Boolean(grantedAccess?.allSites) ||
+    Boolean(currentTabOriginPattern && grantedAccess?.origins.includes(currentTabOriginPattern));
+
   const relayDirty = relayDraft.trim() !== settings.relayUrl.trim();
   const clientIdDirty = clientIdDraft.trim() !== settings.clientId.trim();
 
@@ -363,7 +509,7 @@ export function SettingsPanel({
           <TabsTab value="sites">Sites</TabsTab>
           <TabsTab value="projects">Projects</TabsTab>
           <TabsTab value="connection">Relay</TabsTab>
-          <TabsTab value="safety">Safety</TabsTab>
+          <TabsTab value="browser">Browser</TabsTab>
         </TabsList>
 
         <TabsPanel value="sites" className="flex flex-col gap-3">
@@ -720,13 +866,156 @@ export function SettingsPanel({
           )}
         </TabsPanel>
 
-        <TabsPanel value="safety" className="flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-4 rounded-xl border p-3.5">
-            <div>
+        <TabsPanel value="browser" className="flex flex-col gap-3">
+          <div className="flex flex-col gap-3 rounded-xl border p-4">
+            <div className="flex flex-col gap-1">
+              <p className="text-sm font-medium">Website access</p>
+              <p className="text-xs leading-5 text-muted-foreground">
+                Choose which websites Exterior is allowed to read.
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-2" role="radiogroup" aria-label="Website access">
+              {SITE_ACCESS_OPTIONS.map((option) => {
+                const selected = settings.siteAccessMode === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    disabled={accessBusy}
+                    onClick={() => void handleSiteAccessModeChange(option.value)}
+                    className={cn(
+                      "flex cursor-pointer flex-col gap-1 rounded-lg border p-3 text-left transition-colors",
+                      selected
+                        ? "border-foreground/40 bg-muted/50"
+                        : "hover:bg-muted/30",
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-foreground">{option.label}</span>
+                      {selected && (
+                        <CheckCircle2Icon className="size-3.5 shrink-0 text-foreground" />
+                      )}
+                    </div>
+                    <span className="text-xs leading-4 text-muted-foreground">
+                      {option.description}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {accessMessage && <p className="text-xs text-destructive">{accessMessage}</p>}
+
+            {settings.siteAccessMode === "allowed-sites" && (
+              <div className="flex flex-col gap-2 border-t pt-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-foreground">Allowed websites</span>
+                  {activeTab && currentTabOriginPattern && !currentTabAlreadyGranted && (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={accessBusy}
+                      onClick={() => void handleGrantCurrentSite()}
+                    >
+                      Allow {originPatternLabel(currentTabOriginPattern)}
+                    </Button>
+                  )}
+                </div>
+
+                {accessLoadError ? (
+                  <p className="text-xs text-destructive">{accessLoadError}</p>
+                ) : grantedAccess === null ? (
+                  <p className="text-xs text-muted-foreground">Checking browser permissions...</p>
+                ) : grantedAccess.origins.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    No websites allowed yet. Open a site and click Allow to grant access.
+                  </p>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    {grantedAccess.origins.map((origin) => (
+                      <div
+                        key={origin}
+                        className="flex items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-2"
+                      >
+                        <span className="truncate font-mono text-xs text-foreground">
+                          {originPatternLabel(origin)}
+                        </span>
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={accessBusy}
+                          onClick={() => void handleRevokeOrigin(origin)}
+                        >
+                          Remove
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-col gap-3 rounded-xl border p-4">
+            <div className="flex flex-col gap-1">
+              <p className="text-sm font-medium">Page control mode</p>
+              <p className="text-xs leading-5 text-muted-foreground">
+                Switch to Enhanced if a complex editor or button does not respond in Standard mode.
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-2" role="radiogroup" aria-label="Page control mode">
+              {BROWSER_MODE_OPTIONS.map((option) => {
+                const selected = settings.browserMode === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    onClick={() => {
+                      if (!selected) {
+                        void onSaveSettings({ ...settings, browserMode: option.value });
+                      }
+                    }}
+                    className={cn(
+                      "flex cursor-pointer flex-col gap-1 rounded-lg border p-3 text-left transition-colors",
+                      selected
+                        ? "border-foreground/40 bg-muted/50"
+                        : "hover:bg-muted/30",
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-medium text-foreground">{option.label}</span>
+                        {option.badge && (
+                          <Badge variant="secondary" className="text-[10px]">
+                            {option.badge}
+                          </Badge>
+                        )}
+                      </div>
+                      {selected && (
+                        <CheckCircle2Icon className="size-3.5 shrink-0 text-foreground" />
+                      )}
+                    </div>
+                    <span className="text-xs leading-4 text-muted-foreground">
+                      {option.description}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-4 rounded-xl border p-4">
+            <div className="flex flex-col gap-1">
               <p className="text-sm font-medium">Approve read-only API requests</p>
-              <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                Default rule when Browser policy is Approval. Individual sites can override this in
-                their site settings.
+              <p className="text-xs leading-5 text-muted-foreground">
+                Ask before read-only requests when Browser policy is set to Approval. Individual
+                sites can override this.
               </p>
             </div>
             <Switch
@@ -738,11 +1027,11 @@ export function SettingsPanel({
             />
           </div>
 
-          <div className="flex flex-col gap-3 rounded-xl border p-3.5">
+          <div className="flex flex-col gap-3 rounded-xl border p-4">
             <div className="flex items-center justify-between gap-4">
-              <div>
+              <div className="flex flex-col gap-1">
                 <p className="text-sm font-medium">Remembered session approvals</p>
-                <p className="mt-1 text-xs text-muted-foreground">
+                <p className="text-xs text-muted-foreground">
                   {sessionAllowKeys.length === 0
                     ? "No rules remembered in this session."
                     : `${sessionAllowKeys.length} remembered rule${sessionAllowKeys.length === 1 ? "" : "s"} active until revoked or closed.`}
@@ -755,7 +1044,7 @@ export function SettingsPanel({
               )}
             </div>
             {sessionAllowKeys.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex flex-wrap gap-2">
                 {sessionAllowKeys.map((key) => (
                   <Badge key={key} variant="secondary" className="font-mono text-[10px]">
                     {key}

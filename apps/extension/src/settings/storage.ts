@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { BrowserMode, SiteAccessMode } from "@/browser/protocol";
 import { ProjectConfigListSchema } from "@/projects/model";
 import {
   BrowserPermissionPolicySchema,
@@ -7,6 +8,9 @@ import {
   SiteProfileSchema,
   type SiteProfile,
 } from "@/sites/types";
+
+export const BrowserModeSchema = z.enum(["standard", "enhanced"]);
+export const SiteAccessModeSchema = z.enum(["active-tab", "allowed-sites", "all-sites"]);
 
 export const DEFAULT_RELAY_URL = "https://relay.apps.superpowerlulu.win";
 export const SETTINGS_STORAGE_KEY = "exterior.extension.settings.v1";
@@ -19,12 +23,15 @@ export const ExtensionSettingsSchema = z.object({
   siteProfiles: SiteProfileListSchema.default([]),
   localPolicy: LocalPermissionPolicySchema.default("approval"),
   browserPolicy: BrowserPermissionPolicySchema.default("approval"),
+  browserMode: BrowserModeSchema.default("standard"),
+  siteAccessMode: SiteAccessModeSchema.default("allowed-sites"),
   approveReads: z.boolean().default(false),
   lastDeviceId: z.string().default(""),
   lastAgentName: z.string().default(""),
 });
 
 export type ExtensionSettings = z.infer<typeof ExtensionSettingsSchema>;
+export type { BrowserMode, SiteAccessMode };
 
 export function defaultExtensionSettings(): ExtensionSettings {
   return {
@@ -35,6 +42,8 @@ export function defaultExtensionSettings(): ExtensionSettings {
     siteProfiles: [],
     localPolicy: "approval",
     browserPolicy: "approval",
+    browserMode: "standard",
+    siteAccessMode: "allowed-sites",
     approveReads: false,
     lastDeviceId: "",
     lastAgentName: "",

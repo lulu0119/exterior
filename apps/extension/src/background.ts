@@ -1,12 +1,18 @@
+import { createCdpDriver } from "./browser/cdp-driver";
 import type {
   BackgroundRequest,
   BridgeResponse,
   ContentBridgeRequest,
   FrameInfo,
   FrameSnapshot,
+  SiteAccessMode,
   TabSnapshot,
   TabSummary,
 } from "./browser/protocol";
+import { syncDynamicContentScripts } from "./browser/site-permissions";
+import { loadExtensionSettings } from "./settings/storage";
+
+const cdpDriver = createCdpDriver();
 
 if (chrome.sidePanel?.setPanelBehavior) {
   void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined);
@@ -16,17 +22,50 @@ function isInspectableUrl(url: string | undefined): url is string {
   return Boolean(url && (url.startsWith("http://") || url.startsWith("https://")));
 }
 
-async function ensureContentBridge(tabId: number): Promise<void> {
-  await chrome.scripting.executeScript({
-    target: { tabId, allFrames: true },
-    files: ["content-bridge.js"],
-  });
+function formatScriptingAccessError(error: unknown, url?: string): Error {
+  const raw = error instanceof Error ? error.message : String(error);
+  const isPermissionError =
+    raw.includes("Cannot access contents of") ||
+    raw.includes("Cannot access a chrome://") ||
+    raw.includes("must request permission") ||
+    raw.includes("The extensions gallery cannot be scripted");
+  if (!isPermissionError) {
+    return error instanceof Error ? error : new Error(raw);
+  }
+  let host = "this site";
+  if (url) {
+    try {
+      host = new URL(url).host;
+    } catch {
+      host = "this site";
+    }
+  }
+  return new Error(
+    `Access is not allowed for ${host}. Click "Allow" in Exterior or update Website access in Settings.`,
+  );
+}
+
+async function ensureContentScriptsInjected(tabId: number, tabUrl?: string): Promise<void> {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      files: ["page-observer.js"],
+      world: "MAIN",
+    });
+    await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      files: ["content-bridge.js"],
+    });
+  } catch (error) {
+    throw formatScriptingAccessError(error, tabUrl);
+  }
 }
 
 async function sendToFrame<T>(
   tabId: number,
   frameId: number,
   command: ContentBridgeRequest,
+  tabUrl?: string,
 ): Promise<T> {
   const sendOnce = async () => {
     const response = (await chrome.tabs.sendMessage(tabId, command, {
@@ -41,23 +80,34 @@ async function sendToFrame<T>(
     return await sendOnce();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (message.includes("Receiving end does not exist") || message.includes("Could not establish connection")) {
-      await ensureContentBridge(tabId);
+    if (
+      message.includes("Receiving end does not exist") ||
+      message.includes("Could not establish connection")
+    ) {
+      await ensureContentScriptsInjected(tabId, tabUrl);
       return await sendOnce();
     }
     throw error;
   }
 }
 
-async function discoverSameOriginFrames(tabId: number): Promise<{ frameId: number; url: string; origin: string; isTop: boolean }[]> {
-  const results = await chrome.scripting.executeScript({
-    target: { tabId, allFrames: true },
-    func: () => ({
-      url: window.location.href,
-      origin: window.location.origin,
-      isTop: window === window.top,
-    }),
-  });
+async function discoverSameOriginFrames(
+  tabId: number,
+): Promise<{ frameId: number; url: string; origin: string; isTop: boolean }[]> {
+  const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+  let results: chrome.scripting.InjectionResult<{ url: string; origin: string; isTop: boolean }>[];
+  try {
+    results = await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      func: () => ({
+        url: window.location.href,
+        origin: window.location.origin,
+        isTop: window === window.top,
+      }),
+    });
+  } catch (error) {
+    throw formatScriptingAccessError(error, tab?.url);
+  }
 
   const frames = results
     .flatMap((item) => {
@@ -108,16 +158,21 @@ async function getActiveTab(): Promise<TabSummary | null> {
   };
 }
 
-async function getTabFrames(tabId: number, auth?: Extract<BackgroundRequest, { type: "bg:get_tab_frames" }>["auth"]): Promise<FrameInfo[]> {
+async function getStandardTabFrames(
+  tabId: number,
+  auth?: Extract<BackgroundRequest, { type: "bg:get_tab_frames" }>["auth"],
+): Promise<FrameInfo[]> {
   const discovered = await discoverSameOriginFrames(tabId);
   const infos: FrameInfo[] = [];
 
   for (const frame of discovered) {
     try {
-      const info = await sendToFrame<Omit<FrameInfo, "frameId">>(tabId, frame.frameId, {
-        type: "page:info",
-        auth,
-      });
+      const info = await sendToFrame<Omit<FrameInfo, "frameId">>(
+        tabId,
+        frame.frameId,
+        { type: "page:info", auth },
+        frame.url,
+      );
       infos.push({ ...info, frameId: frame.frameId });
     } catch {
       infos.push({
@@ -134,7 +189,7 @@ async function getTabFrames(tabId: number, auth?: Extract<BackgroundRequest, { t
   return infos;
 }
 
-async function snapshotTab(
+async function snapshotStandardTab(
   request: Extract<BackgroundRequest, { type: "bg:snapshot_tab" }>,
 ): Promise<TabSnapshot> {
   const discovered = await discoverSameOriginFrames(request.tabId);
@@ -152,16 +207,22 @@ async function snapshotTab(
     const framePrefix = `f${index}`;
     try {
       const [info, snapshot] = await Promise.all([
-        sendToFrame<Omit<FrameInfo, "frameId">>(request.tabId, frame.frameId, {
-          type: "page:info",
-          auth: request.auth,
-        }),
-        sendToFrame<FrameSnapshot>(request.tabId, frame.frameId, {
-          type: "page:snapshot",
-          framePrefix,
-          maxElements: request.maxElementsPerFrame,
-          maxTextChars: request.maxTextCharsPerFrame,
-        }),
+        sendToFrame<Omit<FrameInfo, "frameId">>(
+          request.tabId,
+          frame.frameId,
+          { type: "page:info", auth: request.auth },
+          frame.url,
+        ),
+        sendToFrame<FrameSnapshot>(
+          request.tabId,
+          frame.frameId,
+          {
+            type: "page:snapshot",
+            framePrefix,
+            maxChars: request.maxCharsPerFrame,
+          },
+          frame.url,
+        ),
       ]);
       if (info.authPresent) authPresent = true;
       if (!detectedAuth && info.detectedAuth) detectedAuth = info.detectedAuth;
@@ -179,6 +240,7 @@ async function snapshotTab(
 
   return {
     tabId: request.tabId,
+    mode: "standard",
     url: top.url,
     origin: discovered[0]!.origin,
     title: top.title,
@@ -189,7 +251,9 @@ async function snapshotTab(
   };
 }
 
-async function navigateTab(request: Extract<BackgroundRequest, { type: "bg:navigate_tab" }>): Promise<string> {
+async function navigateTab(
+  request: Extract<BackgroundRequest, { type: "bg:navigate_tab" }>,
+): Promise<string> {
   switch (request.action) {
     case "goto":
       if (!request.url) throw new Error("Navigation URL is required.");
@@ -207,7 +271,9 @@ async function navigateTab(request: Extract<BackgroundRequest, { type: "bg:navig
   }
 }
 
-async function captureScreenshot(tabId: number): Promise<{ dataUrl: string; mimeType: string }> {
+async function captureStandardScreenshot(
+  tabId: number,
+): Promise<{ dataUrl: string; mimeType: string }> {
   const tab = await chrome.tabs.get(tabId);
   if (!tab.active) {
     await chrome.tabs.update(tabId, { active: true });
@@ -220,6 +286,29 @@ async function captureScreenshot(tabId: number): Promise<{ dataUrl: string; mime
   return { dataUrl, mimeType: "image/jpeg" };
 }
 
+async function syncScriptsFromStoredSettings(overrideMode?: SiteAccessMode): Promise<void> {
+  const mode = overrideMode ?? (await loadExtensionSettings()).siteAccessMode;
+  await syncDynamicContentScripts(mode);
+}
+
+void syncScriptsFromStoredSettings().catch(() => undefined);
+
+if (chrome.permissions?.onAdded) {
+  chrome.permissions.onAdded.addListener(() => {
+    void syncScriptsFromStoredSettings().catch(() => undefined);
+  });
+}
+if (chrome.permissions?.onRemoved) {
+  chrome.permissions.onRemoved.addListener(() => {
+    void syncScriptsFromStoredSettings().catch(() => undefined);
+  });
+}
+if (chrome.tabs?.onRemoved) {
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    void cdpDriver.detach(tabId);
+  });
+}
+
 async function handleBackgroundRequest(request: BackgroundRequest): Promise<unknown> {
   switch (request.type) {
     case "bg:list_tabs":
@@ -227,15 +316,38 @@ async function handleBackgroundRequest(request: BackgroundRequest): Promise<unkn
     case "bg:get_active_tab":
       return getActiveTab();
     case "bg:get_tab_frames":
-      return getTabFrames(request.tabId, request.auth);
+      if (request.mode === "enhanced") {
+        return cdpDriver.getTabFrames(request.tabId, request.auth);
+      }
+      return getStandardTabFrames(request.tabId, request.auth);
     case "bg:snapshot_tab":
-      return snapshotTab(request);
+      if (request.mode === "enhanced") {
+        return cdpDriver.snapshotTab(request.tabId, {
+          auth: request.auth,
+          maxCharsPerFrame: request.maxCharsPerFrame,
+        });
+      }
+      return snapshotStandardTab(request);
     case "bg:frame_command":
+      if (request.mode === "enhanced") {
+        return cdpDriver.executeFrameCommand(request.tabId, request.frameId ?? 0, request.command);
+      }
       return sendToFrame(request.tabId, request.frameId ?? 0, request.command);
     case "bg:capture_screenshot":
-      return captureScreenshot(request.tabId);
+      if (request.mode === "enhanced") {
+        return cdpDriver.captureScreenshot(request.tabId);
+      }
+      return captureStandardScreenshot(request.tabId);
     case "bg:navigate_tab":
       return navigateTab(request);
+    case "bg:detach_debugger":
+      await cdpDriver.detach(request.tabId);
+      return null;
+    case "bg:get_debugger_status":
+      return { attachedTabId: cdpDriver.getAttachedTabId() };
+    case "bg:sync_site_access":
+      await syncScriptsFromStoredSettings(request.siteAccessMode);
+      return null;
   }
 }
 

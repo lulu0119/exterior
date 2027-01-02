@@ -1,5 +1,8 @@
 import type { SiteAuthConfig } from "@/sites/types";
 
+export type BrowserMode = "standard" | "enhanced";
+export type SiteAccessMode = "active-tab" | "allowed-sites" | "all-sites";
+
 export type ConsoleEntry = {
   timestamp: number;
   level: "log" | "info" | "warn" | "error";
@@ -17,32 +20,17 @@ export type NetworkEntry = {
   error?: string;
 };
 
-export type SnapshotElement = {
-  ref: string;
-  role: string;
-  tag: string;
-  name: string;
-  value?: string;
-  checked?: boolean;
-  disabled?: boolean;
-  expanded?: boolean;
-  placeholder?: string;
-  href?: string;
-};
-
 export type FrameSnapshot = {
   frameId: number;
   framePrefix: string;
   isTopFrame: boolean;
   url: string;
   title: string;
-  headings: string[];
-  elements: SnapshotElement[];
-  totalInteractiveCount: number;
-  textExcerpt: string;
-  textTruncated: boolean;
-  totalTextChars: number;
+  tree: string;
+  header?: string;
+  footer?: string;
   selection?: string;
+  truncated?: boolean;
 };
 
 export type DetectedAuthHint =
@@ -82,6 +70,7 @@ export type TabSummary = {
 
 export type TabSnapshot = {
   tabId: number;
+  mode: BrowserMode;
   url: string;
   origin: string;
   title: string;
@@ -89,6 +78,10 @@ export type TabSnapshot = {
   observedApiPaths: string[];
   authPresent: boolean;
   detectedAuth?: DetectedAuthHint;
+};
+
+export type DebuggerStatus = {
+  attachedTabId: number | null;
 };
 
 export type HttpRequestResult = {
@@ -111,8 +104,7 @@ export type ContentBridgeRequest =
   | {
       type: "page:snapshot";
       framePrefix: string;
-      maxElements?: number;
-      maxTextChars?: number;
+      maxChars?: number;
     }
   | { type: "page:click"; ref?: string; selector?: string; doubleClick?: boolean }
   | {
@@ -149,26 +141,30 @@ export type ContentBridgeRequest =
 export type BackgroundRequest =
   | { type: "bg:list_tabs" }
   | { type: "bg:get_active_tab" }
-  | { type: "bg:get_tab_frames"; tabId: number; auth?: SiteAuthConfig }
+  | { type: "bg:get_tab_frames"; tabId: number; mode?: BrowserMode; auth?: SiteAuthConfig }
   | {
       type: "bg:snapshot_tab";
       tabId: number;
+      mode?: BrowserMode;
       auth?: SiteAuthConfig;
-      maxElementsPerFrame?: number;
-      maxTextCharsPerFrame?: number;
+      maxCharsPerFrame?: number;
     }
   | {
       type: "bg:frame_command";
       tabId: number;
       frameId?: number;
+      mode?: BrowserMode;
       command: ContentBridgeRequest;
     }
-  | { type: "bg:capture_screenshot"; tabId: number }
+  | { type: "bg:capture_screenshot"; tabId: number; mode?: BrowserMode }
   | {
       type: "bg:navigate_tab";
       tabId: number;
       action: "goto" | "back" | "forward" | "reload";
       url?: string;
-    };
+    }
+  | { type: "bg:detach_debugger"; tabId?: number }
+  | { type: "bg:get_debugger_status" }
+  | { type: "bg:sync_site_access"; siteAccessMode: SiteAccessMode };
 
 export type BridgeResponse<T = unknown> = { ok: true; data: T } | { ok: false; error: string };
