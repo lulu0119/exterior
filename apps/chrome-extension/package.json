@@ -1,0 +1,47 @@
+{
+  "name": "@exterior/chrome-extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && node scripts/build-extension.mjs",
+    "dev": "vite",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "^2.16.1",
+    "@assistant-ui/react": "^0.15.45",
+    "@assistant-ui/react-markdown": "^0.14.29",
+    "@base-ui/react": "^1.10.0",
+    "@exterior/ui": "workspace:*",
+    "@exterioragentprotocol/sdk": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@page-agent/page-controller": "^1.12.4",
+    "class-variance-authority": "^0.7.1",
+    "cn": "^0.4.0",
+    "lucide-react": "^1.95.0",
+    "puppeteer-core": "^26.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-use": "^17.6.1",
+    "remark-gfm": "^4.0.1",
+    "tw-shimmer": "^0.4.15",
+    "zod": "^4.6.7",
+    "zustand": "^5.1.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@testing-library/react": "^16.3.3",
+    "@types/chrome": "^0.1.33",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "esbuild": "^0.27.4",
+    "jsdom": "^31.3.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.5",
+    "vitest": "^5.1.2"
+  }
+}

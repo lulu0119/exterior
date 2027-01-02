@@ -59,6 +59,32 @@ test("browser storage keys are isolated per relayUrl and clientId", () => {
   assert.equal(store.getItem(keysB.accessToken), "token-b");
 });
 
+test("OAuth requests omit browser cookies on discovery and token exchange", async () => {
+  const relay = await fakeRelay();
+  const store = memoryStore();
+  const redirectUri = "https://extension.chromiumapp.org/callback";
+  const config = { relayUrl: relay.origin, clientId: "ext-client", redirectUri, store };
+  const originalFetch = globalThis.fetch;
+  const seenCredentials: (RequestCredentials | undefined)[] = [];
+  globalThis.fetch = ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    seenCredentials.push(init?.credentials);
+    return originalFetch(input, init);
+  }) as typeof fetch;
+  try {
+    const authUrl = new URL(await beginBrowserSignIn(config));
+    const callback = new URL(redirectUri);
+    callback.searchParams.set("code", "code-1");
+    callback.searchParams.set("state", authUrl.searchParams.get("state")!);
+    callback.searchParams.set("iss", `${relay.origin}/api/auth`);
+    await finishBrowserSignIn({ ...config, callbackUrl: callback.href });
+    assert.ok(seenCredentials.length >= 3);
+    assert.ok(seenCredentials.every((credentials) => credentials === "omit"));
+  } finally {
+    globalThis.fetch = originalFetch;
+    relay.close();
+  }
+});
+
 test("device sign-in waits until the code is approved, proving the device key on every poll", async () => {
   const relay = await fakeRelay();
   try {

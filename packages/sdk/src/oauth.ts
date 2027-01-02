@@ -101,8 +101,16 @@ export function requestOptions(relayUrl: string, resource: string): oauth.TokenE
   return { ...httpOptions(relayUrl), additionalParameters: { resource } };
 }
 
-export function httpOptions(relayUrl: string): { [oauth.allowInsecureRequests]?: true } {
-  return new URL(originOf(relayUrl)).protocol === "http:" ? { [oauth.allowInsecureRequests]: true } : {};
+const omitCredentialsFetch: typeof fetch = (url, init) => fetch(url, { ...init, credentials: "omit" });
+
+export function httpOptions(relayUrl: string): {
+  [oauth.customFetch]: typeof fetch;
+  [oauth.allowInsecureRequests]?: true;
+} {
+  return {
+    [oauth.customFetch]: omitCredentialsFetch,
+    ...(new URL(originOf(relayUrl)).protocol === "http:" ? { [oauth.allowInsecureRequests]: true } : {}),
+  };
 }
 
 export function toTokens(tokens: oauth.TokenEndpointResponse, previousRefresh?: string): Tokens {
