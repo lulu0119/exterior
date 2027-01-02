@@ -330,9 +330,9 @@ async function handleBackgroundRequest(request: BackgroundRequest): Promise<unkn
       return snapshotStandardTab(request);
     case "bg:frame_command":
       if (request.mode === "enhanced") {
-        return cdpDriver.executeFrameCommand(request.tabId, request.frameId ?? 0, request.command);
+        return cdpDriver.executeFrameCommand(request.tabId, request.frameId, request.command);
       }
-      return sendToFrame(request.tabId, request.frameId ?? 0, request.command);
+      return sendToFrame(request.tabId, request.frameId, request.command);
     case "bg:capture_screenshot":
       if (request.mode === "enhanced") {
         return cdpDriver.captureScreenshot(request.tabId);

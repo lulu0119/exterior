@@ -12,12 +12,12 @@ import {
 } from "puppeteer-core/lib/puppeteer/puppeteer-core-browser.js";
 import { sanitizeRequestHeaders, truncateTextByBytes } from "@/sites/matcher";
 import type { SiteAuthConfig } from "@/sites/types";
+import { executeInPageFetch, formatHttpRequestResult, hasInPageAuth } from "./in-page-fetch";
 import type {
   ConsoleEntry,
   ContentBridgeRequest,
   FrameInfo,
   FrameSnapshot,
-  HttpRequestResult,
   NetworkEntry,
   TabSnapshot,
 } from "./protocol";
@@ -70,137 +70,6 @@ function getSameOriginFrames(page: Page): Frame[] {
     const url = frame.url();
     return isInspectableUrl(url) && safeOrigin(url) === topOrigin;
   });
-}
-
-function readInPageAuthAndFetch(
-  request: {
-    url: string;
-    method: string;
-    headers: Record<string, string>;
-    body?: string;
-    auth: SiteAuthConfig;
-    timeoutMs: number;
-  },
-): Promise<{
-  status: number;
-  statusText: string;
-  ok: boolean;
-  durationMs: number;
-  contentType: string;
-  headers: Record<string, string>;
-  rawText: string;
-}> {
-  const safeResponseHeaders = new Set([
-    "content-type",
-    "content-disposition",
-    "x-request-id",
-    "x-trace-id",
-    "cache-control",
-  ]);
-
-  const readJsonPath = (raw: string, jsonPath: string): string | null => {
-    try {
-      let current: unknown = JSON.parse(raw);
-      for (const segment of jsonPath.split(".").filter(Boolean)) {
-        if (!current || typeof current !== "object" || !(segment in current)) return null;
-        current = (current as Record<string, unknown>)[segment];
-      }
-      return typeof current === "string" && current ? current : null;
-    } catch {
-      return null;
-    }
-  };
-
-  const readCookieValue = (name: string): string | null => {
-    if (!document.cookie) return null;
-    for (const part of document.cookie.split(";")) {
-      const eq = part.indexOf("=");
-      if (eq <= 0) continue;
-      if (part.slice(0, eq).trim() !== name) continue;
-      const raw = part.slice(eq + 1).trim();
-      try {
-        return decodeURIComponent(raw);
-      } catch {
-        return raw;
-      }
-    }
-    return null;
-  };
-
-  const target = new URL(request.url);
-  if (target.origin !== window.location.origin) {
-    throw new Error(`Blocked cross-origin fetch (${target.origin} !== ${window.location.origin}).`);
-  }
-
-  const headers = { ...request.headers };
-  let credentials: RequestCredentials = "include";
-  const auth = request.auth;
-
-  if (auth.type === "same-origin-cookies") {
-    const csrfValue = auth.csrfCookieName ? readCookieValue(auth.csrfCookieName) : null;
-    if (csrfValue && auth.csrfHeaderName) {
-      headers[auth.csrfHeaderName] = csrfValue;
-    }
-  } else if (auth.type === "local-storage-bearer" || auth.type === "session-storage-bearer") {
-    credentials = "same-origin";
-    const storage = auth.type === "local-storage-bearer" ? window.localStorage : window.sessionStorage;
-    let stored: string | null = null;
-    try {
-      stored = storage.getItem(auth.storageKey);
-    } catch {
-      stored = null;
-    }
-    const token = stored ? (auth.jsonPath ? readJsonPath(stored, auth.jsonPath) : stored) : null;
-    if (token) {
-      headers[auth.headerName ?? "Authorization"] = `${auth.prefix ?? "Bearer "}${token}`;
-    }
-  }
-
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), request.timeoutMs);
-  const started = performance.now();
-
-  return fetch(target.href, {
-    method: request.method,
-    headers,
-    body: request.body,
-    credentials,
-    redirect: "error",
-    signal: controller.signal,
-  })
-    .then(async (response) => {
-      const rawText = await response.text();
-      const responseHeaders: Record<string, string> = {};
-      response.headers.forEach((value, key) => {
-        if (safeResponseHeaders.has(key.toLowerCase())) {
-          responseHeaders[key.toLowerCase()] = value;
-        }
-      });
-      return {
-        status: response.status,
-        statusText: response.statusText,
-        ok: response.ok,
-        durationMs: Math.round(performance.now() - started),
-        contentType: response.headers.get("content-type") ?? "",
-        headers: responseHeaders,
-        rawText,
-      };
-    })
-    .finally(() => {
-      window.clearTimeout(timer);
-    });
-}
-
-function checkAuthPresenceInPage(auth: SiteAuthConfig): boolean {
-  if (auth.type === "auto" || auth.type === "same-origin-cookies") {
-    return Boolean(document.cookie);
-  }
-  const storage = auth.type === "local-storage-bearer" ? window.localStorage : window.sessionStorage;
-  try {
-    return Boolean(storage.getItem(auth.storageKey));
-  } catch {
-    return false;
-  }
 }
 
 export function createCdpDriver() {
@@ -361,35 +230,22 @@ export function createCdpDriver() {
 
   async function resolveHandle(
     session: AttachedSession,
-    frameId: number,
-    ref?: string,
-    selector?: string,
-  ): Promise<{ frame: Frame; handle: ElementHandle<Element> }> {
-    if (ref) {
-      const cleanRef = ref.replace(/^@/, "").toLowerCase();
-      const target = session.refs.get(cleanRef);
-      if (!target || target.frame.detached) {
-        throw new Error(
-          `Element ref "${ref}" is missing or stale. Call browser_snapshot again to refresh refs.`,
-        );
-      }
-      const handle = (await target.node.elementHandle()) as ElementHandle<Element> | null;
-      if (!handle) {
-        throw new Error(
-          `Element ref "${ref}" is no longer attached. Call browser_snapshot again to refresh refs.`,
-        );
-      }
-      return { frame: target.frame, handle };
+    ref: string,
+  ): Promise<ElementHandle<Element>> {
+    const cleanRef = ref.replace(/^@/, "").toLowerCase();
+    const target = session.refs.get(cleanRef);
+    if (!target || target.frame.detached) {
+      throw new Error(
+        `Element ref "${ref}" is missing or stale. Call browser_snapshot again to refresh refs.`,
+      );
     }
-    if (selector) {
-      const frame = resolveFrame(session, frameId);
-      const handle = await frame.$(selector);
-      if (!handle) {
-        throw new Error(`No element matched selector "${selector}".`);
-      }
-      return { frame, handle };
+    const handle = (await target.node.elementHandle()) as ElementHandle<Element> | null;
+    if (!handle) {
+      throw new Error(
+        `Element ref "${ref}" is no longer attached. Call browser_snapshot again to refresh refs.`,
+      );
     }
-    throw new Error("Either ref or selector is required.");
+    return handle;
   }
 
   async function getTabFrames(tabId: number, auth?: SiteAuthConfig): Promise<FrameInfo[]> {
@@ -412,7 +268,7 @@ export function createCdpDriver() {
       let authPresent = false;
       try {
         title = await frame.title();
-        authPresent = await frame.evaluate(checkAuthPresenceInPage, effectiveAuth);
+        authPresent = await frame.evaluate(hasInPageAuth, effectiveAuth);
       } catch {}
       infos.push({
         frameId: index,
@@ -455,7 +311,7 @@ export function createCdpDriver() {
           frame
             .evaluate(() => window.getSelection?.()?.toString()?.trim().slice(0, 400) || "")
             .catch(() => ""),
-          frame.evaluate(checkAuthPresenceInPage, effectiveAuth).catch(() => false),
+          frame.evaluate(hasInPageAuth, effectiveAuth).catch(() => false),
         ]);
 
         if (frameHasAuth) authPresent = true;
@@ -523,65 +379,57 @@ export function createCdpDriver() {
 
     switch (command.type) {
       case "page:click": {
-        const { handle } = await resolveHandle(session, frameId, command.ref, command.selector);
+        const handle = await resolveHandle(session, command.ref);
         try {
           await handle.scrollIntoView();
           await handle.click({ count: command.doubleClick ? 2 : 1 });
-          return `Clicked ${command.ref ?? command.selector ?? "element"}.`;
+          return `Clicked ${command.ref}.`;
         } finally {
           await handle.dispose();
         }
       }
       case "page:type": {
-        const { handle } = await resolveHandle(session, frameId, command.ref, command.selector);
+        const handle = await resolveHandle(session, command.ref);
         try {
           await handle.scrollIntoView();
           await handle.click();
-          if (command.clear ?? true) {
-            await handle.evaluate((el) => {
-              if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
-                el.select();
-              } else if (el instanceof HTMLElement && el.isContentEditable) {
-                const range = document.createRange();
-                range.selectNodeContents(el);
-                const sel = window.getSelection();
-                sel?.removeAllRanges();
-                sel?.addRange(range);
-              }
-            });
-            await session.page.keyboard.press("Backspace");
-          }
+          await handle.evaluate((el) => {
+            if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+              el.select();
+            } else if (el instanceof HTMLElement && el.isContentEditable) {
+              const range = document.createRange();
+              range.selectNodeContents(el);
+              const sel = window.getSelection();
+              sel?.removeAllRanges();
+              sel?.addRange(range);
+            }
+          });
+          await session.page.keyboard.press("Backspace");
           if (command.text) {
             await session.page.keyboard.sendCharacter(command.text);
           }
           if (command.submit) {
             await session.page.keyboard.press("Enter");
           }
-          return `Entered ${command.text.length} chars into ${command.ref ?? command.selector ?? "element"}.`;
+          return `Entered ${command.text.length} chars into ${command.ref}.`;
         } finally {
           await handle.dispose();
         }
       }
       case "page:select_option": {
-        const { handle } = await resolveHandle(session, frameId, command.ref, command.selector);
+        const handle = await resolveHandle(session, command.ref);
         try {
-          const targetValue = await handle.evaluate(
-            (el, opts: { value?: string; label?: string }) => {
-              if (!(el instanceof HTMLSelectElement)) {
-                throw new Error(`Element <${el.tagName.toLowerCase()}> is not a <select> element.`);
-              }
-              const match = Array.from(el.options).find((option) => {
-                if (opts.value !== undefined && option.value === opts.value) return true;
-                if (opts.label !== undefined && option.textContent?.trim() === opts.label.trim()) {
-                  return true;
-                }
-                return false;
-              });
-              if (!match) throw new Error("No matching option found in <select>.");
-              return { value: match.value, label: match.textContent?.trim() || match.value };
-            },
-            { value: command.value, label: command.label },
-          );
+          const targetValue = await handle.evaluate((el, optionText: string) => {
+            if (!(el instanceof HTMLSelectElement)) {
+              throw new Error(`Element <${el.tagName.toLowerCase()}> is not a <select> element.`);
+            }
+            const trimmed = optionText.trim();
+            const match = Array.from(el.options).find(
+              (opt) => opt.textContent?.trim() === trimmed || opt.value === optionText,
+            );
+            if (!match) throw new Error(`Option "${optionText}" not found in <select>.`);
+            return { value: match.value, label: match.textContent?.trim() || match.value };
+          }, command.option);
           await handle.select(targetValue.value);
           return `Selected "${targetValue.label}".`;
         } finally {
@@ -589,8 +437,8 @@ export function createCdpDriver() {
         }
       }
       case "page:press_key": {
-        if (command.ref || command.selector) {
-          const { handle } = await resolveHandle(session, frameId, command.ref, command.selector);
+        if (command.ref) {
+          const handle = await resolveHandle(session, command.ref);
           try {
             await handle.focus();
           } finally {
@@ -602,14 +450,12 @@ export function createCdpDriver() {
       }
       case "page:scroll": {
         const amount = command.amount ?? 500;
-        if (command.ref || command.selector) {
-          const { handle } = await resolveHandle(session, frameId, command.ref, command.selector);
+        if (command.ref) {
+          const handle = await resolveHandle(session, command.ref);
           try {
             await handle.evaluate(
               (el, dir: typeof command.direction, px: number) => {
-                if (dir === "top") el.scrollTop = 0;
-                else if (dir === "bottom") el.scrollTop = el.scrollHeight;
-                else if (dir === "up") el.scrollTop -= px;
+                if (dir === "up") el.scrollTop -= px;
                 else if (dir === "down") el.scrollTop += px;
                 else if (dir === "left") el.scrollLeft -= px;
                 else if (dir === "right") el.scrollLeft += px;
@@ -617,41 +463,29 @@ export function createCdpDriver() {
               command.direction,
               amount,
             );
-            return `Scrolled ${command.ref ?? command.selector} ${command.direction}.`;
+            return `Scrolled ${command.ref} ${command.direction}.`;
           } finally {
             await handle.dispose();
           }
         }
-        if (command.direction === "top" || command.direction === "bottom") {
-          const frame = resolveFrame(session, frameId);
-          await frame.evaluate((dir) => {
-            window.scrollTo({ top: dir === "top" ? 0 : document.documentElement.scrollHeight });
-          }, command.direction);
-        } else {
-          const deltaX =
-            command.direction === "left" ? -amount : command.direction === "right" ? amount : 0;
-          const deltaY =
-            command.direction === "up" ? -amount : command.direction === "down" ? amount : 0;
-          await session.page.mouse.wheel({ deltaX, deltaY });
-        }
+        const deltaX =
+          command.direction === "left" ? -amount : command.direction === "right" ? amount : 0;
+        const deltaY =
+          command.direction === "up" ? -amount : command.direction === "down" ? amount : 0;
+        await session.page.mouse.wheel({ deltaX, deltaY });
         return `Scrolled window ${command.direction}.`;
       }
       case "page:wait": {
         const timeout = Math.min(Math.max(command.timeoutMs ?? 5000, 100), 30_000);
-        if (!command.text && !command.selector) {
+        if (!command.text) {
           await new Promise((resolve) => setTimeout(resolve, Math.min(timeout, 10_000)));
           return `Waited ${timeout}ms.`;
         }
         const frame = resolveFrame(session, frameId);
         await frame.waitForFunction(
-          (text?: string, selector?: string) => {
-            const selectorOk = selector ? Boolean(document.querySelector(selector)) : true;
-            const textOk = text ? (document.body?.textContent ?? "").includes(text) : true;
-            return selectorOk && textOk;
-          },
+          (text: string) => (document.body?.textContent ?? "").includes(text),
           { timeout },
           command.text,
-          command.selector,
         );
         return "Wait condition matched.";
       }
@@ -681,31 +515,20 @@ export function createCdpDriver() {
       }
       case "page:http_request": {
         const frame = resolveFrame(session, 0);
-        const headers = sanitizeRequestHeaders(command.headers);
-        const raw = await frame.evaluate(readInPageAuthAndFetch, {
+        const raw = await frame.evaluate(executeInPageFetch, {
           url: command.url,
           method: command.method,
-          headers,
+          headers: sanitizeRequestHeaders(command.headers),
           body: command.body,
           auth: command.auth,
           timeoutMs: command.timeoutMs ?? 25_000,
         });
-        const truncated = truncateTextByBytes(raw.rawText, command.maxResponseBytes ?? 48_000);
-        const result: HttpRequestResult = {
-          url: command.url,
-          method: command.method,
-          status: raw.status,
-          statusText: raw.statusText,
-          ok: raw.ok,
-          durationMs: raw.durationMs,
-          contentType: raw.contentType,
-          headers: raw.headers,
-          body: truncated.text,
-          truncated: truncated.truncated,
-          totalBytes: truncated.totalBytes,
-          shownBytes: truncated.shownBytes,
-        };
-        return result;
+        return formatHttpRequestResult(
+          command.url,
+          command.method,
+          raw,
+          truncateTextByBytes(raw.rawText, command.maxResponseBytes ?? 48_000),
+        );
       }
       default:
         throw new Error(`Unsupported command in Enhanced mode: ${command.type}`);

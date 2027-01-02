@@ -48,10 +48,10 @@ describe("browser MCP server", () => {
         _tabId: number,
         frameId: number,
         command: ContentBridgeRequest,
-        mode?: BrowserMode,
+        mode: BrowserMode,
       ) => {
         if (command.type === "page:click") {
-          return `Clicked in frame ${frameId} (${command.ref}, mode=${mode ?? "standard"})`;
+          return `Clicked in frame ${frameId} (${command.ref}, mode=${mode})`;
         }
         if (command.type === "page:http_request") {
           const result: HttpRequestResult = {

@@ -106,25 +106,22 @@ export type ContentBridgeRequest =
       framePrefix: string;
       maxChars?: number;
     }
-  | { type: "page:click"; ref?: string; selector?: string; doubleClick?: boolean }
+  | { type: "page:click"; ref: string; doubleClick?: boolean }
   | {
       type: "page:type";
-      ref?: string;
-      selector?: string;
+      ref: string;
       text: string;
-      clear?: boolean;
       submit?: boolean;
     }
-  | { type: "page:select_option"; ref?: string; selector?: string; value?: string; label?: string }
-  | { type: "page:press_key"; key: string; ref?: string; selector?: string }
+  | { type: "page:select_option"; ref: string; option: string }
+  | { type: "page:press_key"; key: string; ref?: string }
   | {
       type: "page:scroll";
-      direction: "up" | "down" | "left" | "right" | "top" | "bottom";
+      direction: "up" | "down" | "left" | "right";
       amount?: number;
       ref?: string;
-      selector?: string;
     }
-  | { type: "page:wait"; text?: string; selector?: string; timeoutMs?: number }
+  | { type: "page:wait"; text?: string; timeoutMs?: number }
   | {
       type: "page:http_request";
       url: string;
@@ -141,22 +138,22 @@ export type ContentBridgeRequest =
 export type BackgroundRequest =
   | { type: "bg:list_tabs" }
   | { type: "bg:get_active_tab" }
-  | { type: "bg:get_tab_frames"; tabId: number; mode?: BrowserMode; auth?: SiteAuthConfig }
+  | { type: "bg:get_tab_frames"; tabId: number; mode: BrowserMode; auth?: SiteAuthConfig }
   | {
       type: "bg:snapshot_tab";
       tabId: number;
-      mode?: BrowserMode;
+      mode: BrowserMode;
       auth?: SiteAuthConfig;
       maxCharsPerFrame?: number;
     }
   | {
       type: "bg:frame_command";
       tabId: number;
-      frameId?: number;
-      mode?: BrowserMode;
+      frameId: number;
+      mode: BrowserMode;
       command: ContentBridgeRequest;
     }
-  | { type: "bg:capture_screenshot"; tabId: number; mode?: BrowserMode }
+  | { type: "bg:capture_screenshot"; tabId: number; mode: BrowserMode }
   | {
       type: "bg:navigate_tab";
       tabId: number;

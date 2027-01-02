@@ -1,35 +1,25 @@
+import { PageController, scrollHorizontally, scrollVertically } from "@page-agent/page-controller";
 import {
-  clickElement,
-  inputTextElement,
-  PageController,
-  scrollHorizontally,
-  scrollVertically,
-  selectOptionElement,
-} from "@page-agent/page-controller";
+  executeInPageFetch,
+  formatHttpRequestResult,
+  hasInPageAuth,
+  resolveEffectiveAuth,
+} from "@/browser/in-page-fetch";
 import type {
   BridgeResponse,
   ConsoleEntry,
   ContentBridgeRequest,
   DetectedAuthHint,
   FrameSnapshot,
-  HttpRequestResult,
   NetworkEntry,
 } from "@/browser/protocol";
 import { parseFrameRef, prefixPageControllerTree } from "@/browser/snapshot-format";
 import { sanitizeRequestHeaders, truncateTextByBytes } from "@/sites/matcher";
-import type { SiteAuthConfig } from "@/sites/types";
 
 const TELEMETRY_REQUEST_EVENT = "exterior:telemetry-request";
 const TELEMETRY_RESPONSE_EVENT = "exterior:telemetry-response";
 const EVAL_REQUEST_EVENT = "exterior:eval-request";
 const EVAL_RESPONSE_EVENT = "exterior:eval-response";
-const SAFE_RESPONSE_HEADERS = new Set([
-  "content-type",
-  "content-disposition",
-  "x-request-id",
-  "x-trace-id",
-  "cache-control",
-]);
 
 declare global {
   interface Window {
@@ -43,101 +33,6 @@ const pageController = new PageController({
   highlightOpacity: 0,
   highlightLabelOpacity: 0,
 });
-
-function readJsonPath(raw: string, jsonPath: string): string | null {
-  try {
-    let current: unknown = JSON.parse(raw);
-    for (const segment of jsonPath.split(".").filter(Boolean)) {
-      if (!current || typeof current !== "object" || !(segment in current)) return null;
-      current = (current as Record<string, unknown>)[segment];
-    }
-    return typeof current === "string" && current ? current : null;
-  } catch {
-    return null;
-  }
-}
-
-function readCookieValue(name: string): string | null {
-  if (!document.cookie) return null;
-  for (const part of document.cookie.split(";")) {
-    const eqIndex = part.indexOf("=");
-    if (eqIndex <= 0) continue;
-    if (part.slice(0, eqIndex).trim() !== name) continue;
-    const raw = part.slice(eqIndex + 1).trim();
-    try {
-      return decodeURIComponent(raw);
-    } catch {
-      return raw;
-    }
-  }
-  return null;
-}
-
-function resolveEffectiveAuth(
-  auth: SiteAuthConfig,
-  detected?: DetectedAuthHint,
-): Exclude<SiteAuthConfig, { type: "auto" }> {
-  if (auth.type !== "auto") return auth;
-  if (!detected) return { type: "same-origin-cookies" };
-  if (detected.type === "same-origin-cookies") {
-    return {
-      type: "same-origin-cookies",
-      ...(detected.csrfCookieName ? { csrfCookieName: detected.csrfCookieName } : {}),
-      ...(detected.csrfHeaderName ? { csrfHeaderName: detected.csrfHeaderName } : {}),
-    };
-  }
-  return {
-    type: detected.type,
-    storageKey: detected.storageKey,
-    ...(detected.jsonPath ? { jsonPath: detected.jsonPath } : {}),
-    headerName: detected.headerName,
-    prefix: detected.prefix,
-  };
-}
-
-function readAuthHeader(
-  auth: SiteAuthConfig,
-  detected?: DetectedAuthHint,
-): {
-  present: boolean;
-  credentials: RequestCredentials;
-  header?: [string, string];
-} {
-  const effective = resolveEffectiveAuth(auth, detected);
-  if (effective.type === "same-origin-cookies") {
-    const csrfValue = effective.csrfCookieName ? readCookieValue(effective.csrfCookieName) : null;
-    return {
-      present: Boolean(document.cookie),
-      credentials: "include",
-      ...(csrfValue && effective.csrfHeaderName
-        ? { header: [effective.csrfHeaderName, csrfValue] }
-        : {}),
-    };
-  }
-  const storage =
-    effective.type === "local-storage-bearer" ? window.localStorage : window.sessionStorage;
-  let stored: string | null = null;
-  try {
-    stored = storage.getItem(effective.storageKey);
-  } catch {
-    stored = null;
-  }
-  const token = stored
-    ? effective.jsonPath
-      ? readJsonPath(stored, effective.jsonPath)
-      : stored
-    : null;
-  if (!token) {
-    return { present: false, credentials: "same-origin" };
-  }
-  const prefix = effective.prefix ?? "Bearer ";
-  const headerName = effective.headerName ?? "Authorization";
-  return {
-    present: true,
-    credentials: "same-origin",
-    header: [headerName, `${prefix}${token}`],
-  };
-}
 
 function requestTelemetry(): Promise<{
   console: ConsoleEntry[];
@@ -199,71 +94,6 @@ function requestMainWorldEval(expression: string): Promise<string> {
   });
 }
 
-async function executeSameOriginHttpRequest(
-  request: Extract<ContentBridgeRequest, { type: "page:http_request" }>,
-): Promise<HttpRequestResult> {
-  const target = new URL(request.url);
-  if (target.origin !== window.location.origin) {
-    throw new Error(`Blocked cross-origin fetch (${target.origin} !== ${window.location.origin}).`);
-  }
-
-  const headers = sanitizeRequestHeaders(request.headers);
-  const telemetry = request.auth.type === "auto" ? await requestTelemetry() : undefined;
-  const auth = readAuthHeader(request.auth, telemetry?.detectedAuth);
-  if (auth.header) {
-    headers[auth.header[0]] = auth.header[1];
-  }
-
-  const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), request.timeoutMs ?? 25_000);
-  const started = performance.now();
-
-  try {
-    const response = await fetch(target.href, {
-      method: request.method,
-      headers,
-      body: request.body,
-      credentials: auth.credentials,
-      redirect: "error",
-      signal: controller.signal,
-    });
-
-    const rawText = await response.text();
-    const truncated = truncateTextByBytes(rawText, request.maxResponseBytes ?? 48_000);
-    const safeHeaders: Record<string, string> = {};
-    response.headers.forEach((value, key) => {
-      if (SAFE_RESPONSE_HEADERS.has(key.toLowerCase())) {
-        safeHeaders[key.toLowerCase()] = value;
-      }
-    });
-
-    return {
-      url: target.href,
-      method: request.method,
-      status: response.status,
-      statusText: response.statusText,
-      ok: response.ok,
-      durationMs: Math.round(performance.now() - started),
-      contentType: response.headers.get("content-type") ?? "",
-      headers: safeHeaders,
-      body: truncated.text,
-      truncated: truncated.truncated,
-      totalBytes: truncated.totalBytes,
-      shownBytes: truncated.shownBytes,
-    };
-  } finally {
-    window.clearTimeout(timeout);
-  }
-}
-
-function queryRequiredElement(selector: string): HTMLElement {
-  const found = document.querySelector(selector);
-  if (!(found instanceof HTMLElement)) {
-    throw new Error(`No element matched selector "${selector}".`);
-  }
-  return found;
-}
-
 function dispatchKey(element: Element, key: string): void {
   if (element instanceof HTMLElement) {
     element.focus();
@@ -288,6 +118,11 @@ function parseRefIndex(ref: string): number {
     throw new Error(`Invalid element ref "${ref}". Call browser_snapshot again to refresh refs.`);
   }
   return parsed.index;
+}
+
+function unwrapActionResult(result: { success: boolean; message: string }): string {
+  if (!result.success) throw new Error(result.message);
+  return result.message;
 }
 
 async function captureFrameSnapshot(
@@ -319,27 +154,23 @@ async function captureFrameSnapshot(
 
 async function waitForPageCondition(options: {
   text?: string;
-  selector?: string;
   timeoutMs?: number;
 }): Promise<string> {
   const timeoutMs = Math.min(Math.max(options.timeoutMs ?? 5000, 100), 30_000);
-  const deadline = Date.now() + timeoutMs;
-
-  if (!options.text && !options.selector) {
+  if (!options.text) {
     await new Promise((resolve) => setTimeout(resolve, Math.min(timeoutMs, 10_000)));
     return `Waited ${timeoutMs}ms.`;
   }
 
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() <= deadline) {
-    const selectorOk = options.selector ? Boolean(document.querySelector(options.selector)) : true;
-    const textOk = options.text ? (document.body?.textContent ?? "").includes(options.text) : true;
-    if (selectorOk && textOk) {
+    if ((document.body?.textContent ?? "").includes(options.text)) {
       return "Wait condition matched.";
     }
     await new Promise((resolve) => setTimeout(resolve, 150));
   }
 
-  throw new Error(`Timed out after ${timeoutMs}ms waiting for page condition.`);
+  throw new Error(`Timed out after ${timeoutMs}ms waiting for text "${options.text}".`);
 }
 
 async function handleRequest(message: ContentBridgeRequest): Promise<unknown> {
@@ -349,14 +180,13 @@ async function handleRequest(message: ContentBridgeRequest): Promise<unknown> {
       const observedApiPaths = Array.from(
         new Set(telemetry.network.map((item) => item.pathname).filter(Boolean)),
       ).slice(-40);
-      const effectiveAuth = message.auth ?? { type: "auto" };
-      const authPresent = readAuthHeader(effectiveAuth, telemetry.detectedAuth).present;
+      const effectiveAuth = resolveEffectiveAuth(message.auth ?? { type: "auto" }, telemetry.detectedAuth);
       return {
         isTopFrame: window === window.top,
         url: window.location.href,
         origin: window.location.origin,
         title: document.title,
-        authPresent,
+        authPresent: hasInPageAuth(effectiveAuth),
         observedApiPaths,
         ...(telemetry.detectedAuth ? { detectedAuth: telemetry.detectedAuth } : {}),
       };
@@ -364,118 +194,77 @@ async function handleRequest(message: ContentBridgeRequest): Promise<unknown> {
     case "page:snapshot":
       return captureFrameSnapshot(message.framePrefix, message.maxChars);
     case "page:click": {
-      if (message.ref) {
-        const index = parseRefIndex(message.ref);
-        const result = await pageController.clickElement(index);
-        if (!result.success) throw new Error(result.message);
-        if (message.doubleClick) {
-          const second = await pageController.clickElement(index);
-          if (!second.success) throw new Error(second.message);
-        }
-        return result.message;
-      }
-      if (!message.selector) throw new Error("Either ref or selector is required.");
-      const element = queryRequiredElement(message.selector);
-      await clickElement(element);
+      const index = parseRefIndex(message.ref);
+      const messageText = unwrapActionResult(await pageController.clickElement(index));
       if (message.doubleClick) {
-        await clickElement(element);
-        element.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+        unwrapActionResult(await pageController.clickElement(index));
       }
-      return `Clicked <${element.tagName.toLowerCase()}>.`;
+      return messageText;
     }
     case "page:type": {
-      if (message.ref) {
-        const index = parseRefIndex(message.ref);
-        const result = await pageController.inputText(index, message.text);
-        if (!result.success) throw new Error(result.message);
-        if (message.submit) submitTarget(document.activeElement);
-        return result.message;
-      }
-      if (!message.selector) throw new Error("Either ref or selector is required.");
-      const element = queryRequiredElement(message.selector);
-      const nextText =
-        message.clear === false &&
-        (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)
-          ? `${element.value}${message.text}`
-          : message.text;
-      await inputTextElement(element, nextText);
-      if (message.submit) submitTarget(element);
-      return `Entered ${nextText.length} chars into <${element.tagName.toLowerCase()}>.`;
-    }
-    case "page:select_option": {
-      const optionText = message.label ?? message.value;
-      if (!optionText) throw new Error("Option value or label is required.");
-      if (message.ref) {
-        const result = await pageController.selectOption(parseRefIndex(message.ref), optionText);
-        if (!result.success) throw new Error(result.message);
-        return result.message;
-      }
-      if (!message.selector) throw new Error("Either ref or selector is required.");
-      const element = queryRequiredElement(message.selector);
-      if (!(element instanceof HTMLSelectElement)) {
-        throw new Error(`Element <${element.tagName.toLowerCase()}> is not a <select> element.`);
-      }
-      const matched = Array.from(element.options).find(
-        (option) =>
-          (message.value !== undefined && option.value === message.value) ||
-          (message.label !== undefined && option.textContent?.trim() === message.label.trim()),
+      const messageText = unwrapActionResult(
+        await pageController.inputText(parseRefIndex(message.ref), message.text),
       );
-      await selectOptionElement(element, matched?.textContent?.trim() || optionText);
-      return `Selected "${matched?.textContent?.trim() || optionText}".`;
+      if (message.submit) submitTarget(document.activeElement);
+      return messageText;
     }
+    case "page:select_option":
+      return unwrapActionResult(
+        await pageController.selectOption(parseRefIndex(message.ref), message.option),
+      );
     case "page:press_key": {
       if (message.ref) {
-        const clicked = await pageController.clickElement(parseRefIndex(message.ref));
-        if (!clicked.success) throw new Error(clicked.message);
-      } else if (message.selector) {
-        queryRequiredElement(message.selector).focus();
+        unwrapActionResult(await pageController.clickElement(parseRefIndex(message.ref)));
       }
-      const target = document.activeElement ?? document.body;
-      dispatchKey(target, message.key);
+      dispatchKey(document.activeElement ?? document.body, message.key);
       return `Pressed key "${message.key}".`;
     }
     case "page:scroll": {
       const amount = message.amount ?? 500;
-      const targetEl = message.selector ? queryRequiredElement(message.selector) : null;
       const refIndex = message.ref ? parseRefIndex(message.ref) : undefined;
-
-      if (message.direction === "top" || message.direction === "bottom") {
-        const target = targetEl ?? document.scrollingElement ?? document.documentElement;
-        target.scrollTop = message.direction === "top" ? 0 : target.scrollHeight;
-        return `Scrolled ${message.direction}.`;
-      }
       if (message.direction === "up" || message.direction === "down") {
         if (refIndex !== undefined) {
-          const result = await pageController.scroll({
-            down: message.direction === "down",
-            numPages: 1,
-            pixels: amount,
-            index: refIndex,
-          });
-          if (!result.success) throw new Error(result.message);
-          return result.message;
+          return unwrapActionResult(
+            await pageController.scroll({
+              down: message.direction === "down",
+              numPages: 1,
+              pixels: amount,
+              index: refIndex,
+            }),
+          );
         }
-        return scrollVertically(message.direction === "down" ? amount : -amount, targetEl);
+        return scrollVertically(message.direction === "down" ? amount : -amount, null);
       }
       if (refIndex !== undefined) {
-        const result = await pageController.scrollHorizontally({
-          right: message.direction === "right",
-          pixels: amount,
-          index: refIndex,
-        });
-        if (!result.success) throw new Error(result.message);
-        return result.message;
+        return unwrapActionResult(
+          await pageController.scrollHorizontally({
+            right: message.direction === "right",
+            pixels: amount,
+            index: refIndex,
+          }),
+        );
       }
-      return scrollHorizontally(message.direction === "right" ? amount : -amount, targetEl);
+      return scrollHorizontally(message.direction === "right" ? amount : -amount, null);
     }
     case "page:wait":
-      return waitForPageCondition({
-        text: message.text,
-        selector: message.selector,
-        timeoutMs: message.timeoutMs,
+      return waitForPageCondition({ text: message.text, timeoutMs: message.timeoutMs });
+    case "page:http_request": {
+      const telemetry = message.auth.type === "auto" ? await requestTelemetry() : undefined;
+      const raw = await executeInPageFetch({
+        url: message.url,
+        method: message.method,
+        headers: sanitizeRequestHeaders(message.headers),
+        body: message.body,
+        auth: resolveEffectiveAuth(message.auth, telemetry?.detectedAuth),
+        timeoutMs: message.timeoutMs ?? 25_000,
       });
-    case "page:http_request":
-      return executeSameOriginHttpRequest(message);
+      return formatHttpRequestResult(
+        message.url,
+        message.method,
+        raw,
+        truncateTextByBytes(raw.rawText, message.maxResponseBytes ?? 48_000),
+      );
+    }
     case "page:telemetry": {
       const telemetry = await requestTelemetry();
       const limit = Math.min(Math.max(message.limit ?? 50, 1), 120);

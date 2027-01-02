@@ -3,10 +3,10 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { z } from "zod";
 import type { BrowserController } from "@/browser/client";
+import { resolveEffectiveAuth } from "@/browser/in-page-fetch";
 import type {
   BrowserMode,
   ConsoleEntry,
-  DetectedAuthHint,
   HttpRequestResult,
   NetworkEntry,
   TabSummary,
@@ -21,29 +21,7 @@ import {
   sanitizeRequestHeaders,
   type QueryParamValue,
 } from "@/sites/matcher";
-import type { SiteAuthConfig, SiteProfile } from "@/sites/types";
-
-function resolveAuthForExecution(
-  configured: SiteAuthConfig,
-  detected?: DetectedAuthHint,
-): SiteAuthConfig {
-  if (configured.type !== "auto") return configured;
-  if (!detected) return { type: "auto" };
-  if (detected.type === "same-origin-cookies") {
-    return {
-      type: "same-origin-cookies",
-      ...(detected.csrfCookieName ? { csrfCookieName: detected.csrfCookieName } : {}),
-      ...(detected.csrfHeaderName ? { csrfHeaderName: detected.csrfHeaderName } : {}),
-    };
-  }
-  return {
-    type: detected.type,
-    storageKey: detected.storageKey,
-    ...(detected.jsonPath ? { jsonPath: detected.jsonPath } : {}),
-    headerName: detected.headerName,
-    prefix: detected.prefix,
-  };
-}
+import type { SiteProfile } from "@/sites/types";
 
 export type BoundTabContext = {
   tab: TabSummary;
@@ -55,18 +33,12 @@ export type BrowserMcpDeps = {
   permissions: PermissionGate;
   getTargetTab(): Promise<BoundTabContext>;
   getSiteProfiles(): readonly SiteProfile[];
-  getBrowserMode?: () => BrowserMode;
+  getBrowserMode(): BrowserMode;
 };
 
 type FrameRouteMap = Map<number, Map<string, number>>;
 
-function resolveFrameIdFromRef(
-  frameRoutes: FrameRouteMap,
-  tabId: number,
-  ref?: string,
-  explicitFrameId?: number,
-): number {
-  if (explicitFrameId !== undefined) return explicitFrameId;
+function resolveFrameIdFromRef(frameRoutes: FrameRouteMap, tabId: number, ref?: string): number {
   if (!ref) return 0;
   const parsed = parseFrameRef(ref);
   if (!parsed) return 0;
@@ -115,7 +87,7 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
     version: "0.1.0",
   });
   const frameRoutes: FrameRouteMap = new Map();
-  const currentMode = (): BrowserMode => deps.getBrowserMode?.() ?? "standard";
+  const currentMode = (): BrowserMode => deps.getBrowserMode();
 
   server.registerTool(
     "browser_list_tabs",
@@ -411,7 +383,7 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
       const topOrigin = new URL(tab.url).origin;
       const observedApiPaths = Array.from(new Set(frames.flatMap((frame) => frame.observedApiPaths)));
       const detectedAuth = frames.find((frame) => frame.detectedAuth)?.detectedAuth;
-      const executionAuth = resolveAuthForExecution(profile.auth, detectedAuth);
+      const executionAuth = resolveEffectiveAuth(profile.auth, detectedAuth);
       const apiBasePath = resolveApiBasePath(profile.apiBase, {
         pageUrl: tab.url,
         frameUrls: frames.map((frame) => frame.url),
@@ -542,30 +514,27 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
     "browser_click",
     {
       description:
-        "Click an interactive element in the bound tab or one of its same-origin iframes using a ref from browser_snapshot or a CSS selector.",
+        "Click an interactive element in the bound tab or one of its same-origin iframes using a ref from browser_snapshot.",
       inputSchema: {
-        ref: z.string().optional(),
-        selector: z.string().optional(),
-        frameId: z.number().int().optional(),
+        ref: z.string().min(1),
         doubleClick: z.boolean().optional(),
         reason: z.string().min(1),
       },
     },
-    async ({ ref, selector, frameId, doubleClick, reason }, { signal }) => {
+    async ({ ref, doubleClick, reason }, { signal }) => {
       const { tab, profile } = await deps.getTargetTab();
-      const targetFrameId = resolveFrameIdFromRef(frameRoutes, tab.tabId, ref, frameId);
-      const targetDesc = ref ?? selector ?? "(missing target)";
+      const targetFrameId = resolveFrameIdFromRef(frameRoutes, tab.tabId, ref);
       const auth = await deps.permissions.authorizeBrowserAction(
         {
           toolName: "browser_click",
           category: "dom_action",
           siteName: profile.name,
           tabId: tab.tabId,
-          summary: `Click ${targetDesc}`,
+          summary: `Click ${ref}`,
           reason,
           sessionAllowKey: `browser_click:${targetFrameId}`,
           details: [
-            { label: "Target", value: targetDesc },
+            { label: "Target", value: ref },
             { label: "Frame", value: String(targetFrameId) },
             { label: "Reason", value: reason },
           ],
@@ -578,7 +547,7 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
         siteName: profile.name,
         toolName: "browser_click",
         category: "dom_action",
-        summary: `Click ${targetDesc}`,
+        summary: `Click ${ref}`,
         reason,
         decision: auth.mode,
         ...(auth.allowed ? {} : { error: auth.message }),
@@ -593,7 +562,6 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
           {
             type: "page:click",
             ref,
-            selector,
             doubleClick,
           },
           currentMode(),
@@ -612,33 +580,29 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
     "browser_type",
     {
       description:
-        "Type or fill text into an input, textarea, or rich-text contenteditable editor by ref or selector. Does not submit unless submit=true.",
+        "Replace text in an input, textarea, or rich-text contenteditable editor using a ref from browser_snapshot. Does not submit unless submit=true.",
       inputSchema: {
-        ref: z.string().optional(),
-        selector: z.string().optional(),
-        frameId: z.number().int().optional(),
+        ref: z.string().min(1),
         text: z.string(),
-        clear: z.boolean().default(true),
         submit: z.boolean().default(false),
         reason: z.string().min(1),
       },
     },
-    async ({ ref, selector, frameId, text, clear, submit, reason }, { signal }) => {
+    async ({ ref, text, submit, reason }, { signal }) => {
       const { tab, profile } = await deps.getTargetTab();
-      const targetFrameId = resolveFrameIdFromRef(frameRoutes, tab.tabId, ref, frameId);
-      const targetDesc = ref ?? selector ?? "(missing target)";
+      const targetFrameId = resolveFrameIdFromRef(frameRoutes, tab.tabId, ref);
       const auth = await deps.permissions.authorizeBrowserAction(
         {
           toolName: "browser_type",
           category: "dom_action",
           siteName: profile.name,
           tabId: tab.tabId,
-          summary: `Fill ${targetDesc}${submit ? " + submit" : ""}`,
+          summary: `Fill ${ref}${submit ? " + submit" : ""}`,
           reason,
           sessionAllowKey: `browser_type:${targetFrameId}:${submit ? "submit" : "draft"}`,
           body: text,
           details: [
-            { label: "Target", value: targetDesc },
+            { label: "Target", value: ref },
             { label: "Submit", value: submit ? "Yes" : "No (draft only)" },
             { label: "Reason", value: reason },
           ],
@@ -651,7 +615,7 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
         siteName: profile.name,
         toolName: "browser_type",
         category: "dom_action",
-        summary: `Fill ${targetDesc}`,
+        summary: `Fill ${ref}`,
         reason,
         requestPayload: formatJsonPreview(text, 1000),
         decision: auth.mode,
@@ -667,9 +631,7 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
           {
             type: "page:type",
             ref,
-            selector,
             text,
-            clear,
             submit,
           },
           currentMode(),
@@ -687,32 +649,28 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
   server.registerTool(
     "browser_select_option",
     {
-      description: "Select an option in a <select> element by value or visible label.",
+      description: "Select an option in a <select> element using a ref from browser_snapshot and the visible option text.",
       inputSchema: {
-        ref: z.string().optional(),
-        selector: z.string().optional(),
-        frameId: z.number().int().optional(),
-        value: z.string().optional(),
-        label: z.string().optional(),
+        ref: z.string().min(1),
+        option: z.string().min(1),
         reason: z.string().min(1),
       },
     },
-    async ({ ref, selector, frameId, value, label, reason }, { signal }) => {
+    async ({ ref, option, reason }, { signal }) => {
       const { tab, profile } = await deps.getTargetTab();
-      const targetFrameId = resolveFrameIdFromRef(frameRoutes, tab.tabId, ref, frameId);
-      const targetDesc = ref ?? selector ?? "(missing target)";
+      const targetFrameId = resolveFrameIdFromRef(frameRoutes, tab.tabId, ref);
       const auth = await deps.permissions.authorizeBrowserAction(
         {
           toolName: "browser_select_option",
           category: "dom_action",
           siteName: profile.name,
           tabId: tab.tabId,
-          summary: `Select "${label ?? value ?? ""}" on ${targetDesc}`,
+          summary: `Select "${option}" on ${ref}`,
           reason,
           sessionAllowKey: `browser_select_option:${targetFrameId}`,
           details: [
-            { label: "Target", value: targetDesc },
-            { label: "Option", value: label ?? value ?? "" },
+            { label: "Target", value: ref },
+            { label: "Option", value: option },
             { label: "Reason", value: reason },
           ],
         },
@@ -726,9 +684,7 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
         {
           type: "page:select_option",
           ref,
-          selector,
-          value,
-          label,
+          option,
         },
         currentMode(),
       );
@@ -739,18 +695,16 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
   server.registerTool(
     "browser_press_key",
     {
-      description: "Press a keyboard key (such as Enter, Escape, or Tab) on an element or the currently focused control.",
+      description: "Press a keyboard key (such as Enter, Escape, or Tab) on an optional ref or the currently focused control.",
       inputSchema: {
         key: z.string().min(1),
-        ref: z.string().optional(),
-        selector: z.string().optional(),
-        frameId: z.number().int().optional(),
+        ref: z.string().min(1).optional(),
         reason: z.string().min(1),
       },
     },
-    async ({ key, ref, selector, frameId, reason }, { signal }) => {
+    async ({ key, ref, reason }, { signal }) => {
       const { tab, profile } = await deps.getTargetTab();
-      const targetFrameId = resolveFrameIdFromRef(frameRoutes, tab.tabId, ref, frameId);
+      const targetFrameId = resolveFrameIdFromRef(frameRoutes, tab.tabId, ref);
       const auth = await deps.permissions.authorizeBrowserAction(
         {
           toolName: "browser_press_key",
@@ -776,7 +730,6 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
           type: "page:press_key",
           key,
           ref,
-          selector,
         },
         currentMode(),
       );
@@ -787,18 +740,16 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
   server.registerTool(
     "browser_scroll",
     {
-      description: "Scroll the page or a scrollable container inside the bound tab.",
+      description: "Scroll the page or a scrollable container (by ref from browser_snapshot) inside the bound tab.",
       inputSchema: {
-        direction: z.enum(["up", "down", "left", "right", "top", "bottom"]),
+        direction: z.enum(["up", "down", "left", "right"]),
         amount: z.number().int().min(50).max(5000).optional(),
-        ref: z.string().optional(),
-        selector: z.string().optional(),
-        frameId: z.number().int().optional(),
+        ref: z.string().min(1).optional(),
       },
     },
-    async ({ direction, amount, ref, selector, frameId }, { signal }) => {
+    async ({ direction, amount, ref }, { signal }) => {
       const { tab, profile } = await deps.getTargetTab();
-      const targetFrameId = resolveFrameIdFromRef(frameRoutes, tab.tabId, ref, frameId);
+      const targetFrameId = resolveFrameIdFromRef(frameRoutes, tab.tabId, ref);
       const auth = await deps.permissions.authorizeBrowserAction(
         {
           toolName: "browser_scroll",
@@ -821,7 +772,6 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
           direction,
           amount,
           ref,
-          selector,
         },
         currentMode(),
       );
@@ -893,15 +843,13 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
   server.registerTool(
     "browser_wait",
     {
-      description: "Wait for text or a CSS selector to appear on the bound tab, or wait for a short delay.",
+      description: "Wait for text to appear on the bound tab, or wait for a short delay.",
       inputSchema: {
         text: z.string().optional(),
-        selector: z.string().optional(),
-        frameId: z.number().int().optional(),
         timeoutMs: z.number().int().min(100).max(30000).optional(),
       },
     },
-    async ({ text, selector, frameId, timeoutMs }, { signal }) => {
+    async ({ text, timeoutMs }, { signal }) => {
       const { tab, profile } = await deps.getTargetTab();
       const auth = await deps.permissions.authorizeBrowserAction(
         {
@@ -909,7 +857,7 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
           category: "observe",
           siteName: profile.name,
           tabId: tab.tabId,
-          summary: `Wait for ${text ?? selector ?? `${timeoutMs ?? 1000}ms`}`,
+          summary: `Wait for ${text ?? `${timeoutMs ?? 1000}ms`}`,
           sessionAllowKey: "browser_wait",
           details: [],
         },
@@ -919,11 +867,10 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): McpServer {
 
       const result = await deps.browser.sendFrameCommand<string>(
         tab.tabId,
-        frameId ?? 0,
+        0,
         {
           type: "page:wait",
           text,
-          selector,
           timeoutMs,
         },
         currentMode(),

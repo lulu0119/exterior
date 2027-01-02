@@ -27,11 +27,11 @@ async function callBackground<T>(request: BackgroundRequest): Promise<T> {
 export type BrowserController = {
   listTabs(): Promise<TabSummary[]>;
   getActiveTab(): Promise<TabSummary | null>;
-  getTabFrames(tabId: number, auth?: SiteAuthConfig, mode?: BrowserMode): Promise<FrameInfo[]>;
+  getTabFrames(tabId: number, auth: SiteAuthConfig | undefined, mode: BrowserMode): Promise<FrameInfo[]>;
   snapshotTab(
     tabId: number,
-    options?: {
-      mode?: BrowserMode;
+    options: {
+      mode: BrowserMode;
       auth?: SiteAuthConfig;
       maxCharsPerFrame?: number;
     },
@@ -40,11 +40,11 @@ export type BrowserController = {
     tabId: number,
     frameId: number,
     command: ContentBridgeRequest,
-    mode?: BrowserMode,
+    mode: BrowserMode,
   ): Promise<T>;
   captureScreenshot(
     tabId: number,
-    mode?: BrowserMode,
+    mode: BrowserMode,
   ): Promise<{ dataUrl: string; mimeType: string }>;
   navigateTab(
     tabId: number,
@@ -66,15 +66,15 @@ export function createChromeBrowserController(): BrowserController {
       callBackground<TabSnapshot>({
         type: "bg:snapshot_tab",
         tabId,
-        mode: options?.mode,
-        auth: options?.auth,
-        maxCharsPerFrame: options?.maxCharsPerFrame,
+        mode: options.mode,
+        auth: options.auth,
+        maxCharsPerFrame: options.maxCharsPerFrame,
       }),
     sendFrameCommand: <T,>(
       tabId: number,
       frameId: number,
       command: ContentBridgeRequest,
-      mode?: BrowserMode,
+      mode: BrowserMode,
     ) => callBackground<T>({ type: "bg:frame_command", tabId, frameId, mode, command }),
     captureScreenshot: (tabId, mode) =>
       callBackground<{ dataUrl: string; mimeType: string }>({
