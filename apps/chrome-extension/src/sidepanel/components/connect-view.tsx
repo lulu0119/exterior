@@ -441,7 +441,7 @@ export function ConnectView({
                                 {agent.agentType} · {device.workingDirectory}
                               </FieldDescription>
                             </FieldContent>
-                            <RadioGroupItem id={id} value={value} />
+                            <RadioGroupItem id={id} value={value} variant="check" />
                           </Field>
                         </FieldLabel>
                       );

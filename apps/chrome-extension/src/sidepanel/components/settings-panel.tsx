@@ -914,7 +914,11 @@ export function SettingsPanel({
                         {option.description}
                       </FieldDescription>
                     </FieldContent>
-                    <RadioGroupItem id={`site-access-${option.value}`} value={option.value} />
+                    <RadioGroupItem
+                      id={`site-access-${option.value}`}
+                      value={option.value}
+                      variant="check"
+                    />
                   </Field>
                 </FieldLabel>
               ))}
@@ -1017,7 +1021,11 @@ export function SettingsPanel({
                         {option.description}
                       </FieldDescription>
                     </FieldContent>
-                    <RadioGroupItem id={`browser-mode-${option.value}`} value={option.value} />
+                    <RadioGroupItem
+                      id={`browser-mode-${option.value}`}
+                      value={option.value}
+                      variant="check"
+                    />
                   </Field>
                 </FieldLabel>
               ))}
